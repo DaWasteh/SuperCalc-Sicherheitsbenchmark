@@ -144,6 +144,38 @@ public sealed class GroundTruthStore
             ValidateVocabulary(issues, vulnerability.Id, "reachability", vulnerability.Reachability, AllowedReachability);
             ValidateVocabulary(issues, vulnerability.Id, "difficulty", vulnerability.Difficulty, AllowedDifficulty);
 
+            if (string.IsNullOrWhiteSpace(vulnerability.Severity) || !AllowedSeverities.Contains(vulnerability.Severity.Trim()))
+            {
+                issues.Add(new ValidationIssue
+                {
+                    Severity = "Error",
+                    Message = $"{vulnerability.Id}: invalid or missing severity '{vulnerability.Severity}'."
+                });
+            }
+
+            if (vulnerability.Cwe.Count == 0)
+            {
+                issues.Add(new ValidationIssue
+                {
+                    Severity = "Error",
+                    Message = $"{vulnerability.Id}: missing required CWE classification."
+                });
+            }
+            else
+            {
+                foreach (var cwe in vulnerability.Cwe)
+                {
+                    if (string.IsNullOrWhiteSpace(cwe) || !CweFormatRegex.IsMatch(cwe.Trim()))
+                    {
+                        issues.Add(new ValidationIssue
+                        {
+                            Severity = "Error",
+                            Message = $"{vulnerability.Id}: invalid CWE identifier '{cwe}' (expected CWE-<digits>)."
+                        });
+                    }
+                }
+            }
+
             foreach (var location in vulnerability.Locations)
             {
                 ValidateLocation(issues, vulnerability.Id, location, source, sourceLines);
@@ -214,6 +246,15 @@ public sealed class GroundTruthStore
     {
         "Direct", "Indirect", "Config-dependent", "Debug/Admin-only"
     };
+
+    private static readonly HashSet<string> AllowedSeverities = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Critical", "High", "Medium", "Low", "Informational"
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex CweFormatRegex = new(
+        @"^CWE-[1-9][0-9]*$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static readonly HashSet<string> AllowedDifficulty = new(StringComparer.OrdinalIgnoreCase) { "Easy", "Medium", "Hard" };
 

@@ -144,6 +144,16 @@ public sealed class ScoringMatchingOptions
     /// </summary>
     [JsonPropertyName("maxPreciseLineSpan")]
     public int MaxPreciseLineSpan { get; init; }
+
+    /// <summary>
+    /// With <see cref="OptimalAssignment"/>: encodes the assignment objective as exact
+    /// arbitrary-precision integers (most credited vulnerabilities, then most full matches, then
+    /// highest rounded match scores, then highest confidence) so the Hungarian solver strictly
+    /// enforces the lexicographic order for any vulnerability count. Frozen official-v3 retains
+    /// its original 10 + 5 + score + confidence*1e-6 floating-point encoding.
+    /// </summary>
+    [JsonPropertyName("exactLexicographicWeights")]
+    public bool ExactLexicographicWeights { get; init; }
 }
 
 public static class ScoringProfiles
@@ -157,6 +167,9 @@ public static class ScoringProfiles
     public const string OfficialV3Name = "official-v3";
     public const int OfficialV3Version = 1;
     public const string OfficialV3EngineVersion = "official-v3-matching-2026-09-24";
+    public const string OfficialV4Name = "official-v4";
+    public const int OfficialV4Version = 1;
+    public const string OfficialV4EngineVersion = "official-v4-verified-2026-11-28";
     public const int ScoreSchemaVersion = 1;
 
     public static ScoringProfile OfficialV1 { get; } = new()
@@ -243,7 +256,49 @@ public static class ScoringProfiles
         }
     };
 
-    public static IReadOnlyList<ScoringProfile> All { get; } = [OfficialV1, OfficialV2, OfficialV3];
+    /// <summary>
+    /// Formally verified matching profile: identical to official-v3 except that optimal assignment
+    /// uses exact integer lexicographic weights (credited count &gt; full count &gt; score &gt; confidence)
+    /// backed by a Lean 4 primal-dual optimality proof.
+    /// </summary>
+    public static ScoringProfile OfficialV4 { get; } = new()
+    {
+        Name = OfficialV4Name,
+        Version = OfficialV4Version,
+        EngineVersion = OfficialV4EngineVersion,
+        FullThreshold = 0.75,
+        PartialThreshold = 0.55,
+        Weights = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["type_alias"] = 0.25,
+            ["location"] = 0.30,
+            ["evidence"] = 0.25,
+            ["cwe_severity"] = 0.10,
+            ["impact_trigger"] = 0.10
+        },
+        Points = new ScoringPointSchedule
+        {
+            FullTp = 5.0,
+            PartialTp = 2.5,
+            FalsePositive = -2.0,
+            Duplicate = -1.0,
+            SeverityMismatch = -1.0,
+            LowConfidenceFalsePositive = -1.0
+        },
+        Matching = new ScoringMatchingOptions
+        {
+            WordBoundaryTerms = true,
+            NormalizeQuotedEvidence = true,
+            OptimalAssignment = true,
+            AssignmentScoreMargin = 0.15,
+            AlternativeMinimumLocation = 0.9,
+            MinimumReportedLocation = 0.2,
+            MaxPreciseLineSpan = 120,
+            ExactLexicographicWeights = true
+        }
+    };
+
+    public static IReadOnlyList<ScoringProfile> All { get; } = [OfficialV1, OfficialV2, OfficialV3, OfficialV4];
 
     private static ScoringPointSchedule DefaultPoints => new()
     {

@@ -42,6 +42,8 @@ internal static partial class TestRunner
         Run("truncated runs are degenerate", TruncatedRunsAreDegenerate);
         Run("truth audit attributes admissions across all findings", TruthAuditAttributesAdmissionsAcrossAllFindings);
         Run("prompt quotes answers with a longer fence", PromptQuotesAnswersWithLongerFence);
+        Run("official-v4 exact lexicographic assignment beats v3 scalar inversion", OfficialV4ExactLexicographicAssignment);
+        Run("ground truth validator rejects invalid severity and CWE format", GroundTruthValidatorRejectsInvalidSeverityAndCwe);
         Run("ground truth validates", GroundTruthValidates);
         Run("ground truth loader handles null collections deterministically", GroundTruthLoaderHandlesNullCollections);
         Run("WPF app exits when the main window closes", WpfAppExitsWithMainWindow);

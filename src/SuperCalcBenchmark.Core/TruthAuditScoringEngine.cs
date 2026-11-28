@@ -527,6 +527,8 @@ public sealed class TruthAuditScoringEngine
             maxPoints += actualFpCount;
         }
 
+        points -= Math.Max(0, audit.AdmittedTruePositiveCount);
+
         return Math.Round(TextUtil.Clamp(points / maxPoints * 100.0, 0, 100), 2);
     }
 

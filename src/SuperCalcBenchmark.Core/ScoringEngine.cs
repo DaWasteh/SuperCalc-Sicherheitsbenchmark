@@ -694,6 +694,26 @@ public sealed class ScoringEngine
             return assigned;
         }
 
+        if (profile.Matching.ExactLexicographicWeights)
+        {
+            var exactWeights = BuildExactLexicographicWeights(candidateSets, bestCandidates, profile, rows, columns);
+            var exactSolution = HungarianMaximizeExact(exactWeights, rows, columns);
+            for (var i = 0; i < rows; i++)
+            {
+                var j = exactSolution.Assignment[i];
+                if (j < 0 || j >= candidateSets[i].Count || exactWeights[i, j] <= 0)
+                {
+                    continue;
+                }
+
+                var candidate = candidateSets[i][j];
+                bestCandidates[i] = candidate;
+                assigned[candidate.Vulnerability!.Id] = candidate;
+            }
+
+            return assigned;
+        }
+
         var weights = new double[rows, columns];
         for (var i = 0; i < rows; i++)
         {
@@ -730,6 +750,169 @@ public sealed class ScoringEngine
         }
 
         return assigned;
+    }
+
+    internal sealed record ExactAssignmentSolution(int[] Assignment, Int128[] RowPotentials, Int128[] ColumnPotentials, Int128 MaxWeight);
+
+    internal static (Int128 CountWeight, Int128 FullWeight, Int128 ScoreWeight) ComputeLexicographicScales(int maxEdges)
+    {
+        Int128 k = Math.Max(1, maxEdges);
+        const long maxBps = 10_000;
+        var scoreWeight = k * maxBps + 1;
+        var maxScoreAndConf = maxBps * scoreWeight + maxBps;
+        var fullWeight = k * maxScoreAndConf + 1;
+        var countWeight = k * (fullWeight + maxScoreAndConf) + 1;
+        return (countWeight, fullWeight, scoreWeight);
+    }
+
+    private static Int128[,] BuildExactLexicographicWeights(
+        IReadOnlyList<List<MatchCandidate>> candidateSets,
+        IReadOnlyList<MatchCandidate> bestCandidates,
+        ScoringProfile profile,
+        int rows,
+        int columns)
+    {
+        var (wCount, wFull, wScore) = ComputeLexicographicScales(Math.Min(rows, columns));
+        var weights = new Int128[rows, columns];
+        for (var i = 0; i < rows; i++)
+        {
+            var best = bestCandidates[i];
+            for (var j = 0; j < candidateSets[i].Count; j++)
+            {
+                var candidate = candidateSets[i][j];
+                if (candidate.Vulnerability is null
+                    || candidate.Score < profile.PartialThreshold
+                    || !IsAllowedAlternative(candidate, best, profile.Matching))
+                {
+                    continue;
+                }
+
+                var scoreBps = (long)Math.Round(TextUtil.Clamp01(candidate.Score) * 10_000.0, MidpointRounding.ToEven);
+                var confBps = (long)Math.Round(TextUtil.Clamp01(candidate.Finding.Confidence) * 10_000.0, MidpointRounding.ToEven);
+                var isFull = candidate.Score >= profile.FullThreshold;
+                weights[i, j] = wCount + (isFull ? wFull : Int128.Zero) + scoreBps * wScore + confBps;
+            }
+        }
+
+        return weights;
+    }
+
+    /// <summary>
+    /// Exact integer maximum-weight assignment (Hungarian method in Int128).
+    /// Returns both the optimal assignment and exact primal-dual potentials (u, v) such that
+    /// u[i] + v[j] &gt;= w[i, j] for all (i, j) and equality holds on every matched edge.
+    /// </summary>
+    internal static ExactAssignmentSolution HungarianMaximizeExact(Int128[,] weights, int rows, int columns)
+    {
+        var n = Math.Max(rows, columns);
+        Int128 max = 0;
+        for (var i = 0; i < rows; i++)
+        {
+            for (var j = 0; j < columns; j++)
+            {
+                if (weights[i, j] > max)
+                {
+                    max = weights[i, j];
+                }
+            }
+        }
+
+        var cost = new Int128[n + 1, n + 1];
+        for (var i = 1; i <= n; i++)
+        {
+            for (var j = 1; j <= n; j++)
+            {
+                var weight = i <= rows && j <= columns ? weights[i - 1, j - 1] : Int128.Zero;
+                cost[i, j] = max - weight;
+            }
+        }
+
+        var u = new Int128[n + 1];
+        var v = new Int128[n + 1];
+        var p = new int[n + 1];
+        var way = new int[n + 1];
+        for (var i = 1; i <= n; i++)
+        {
+            p[0] = i;
+            var j0 = 0;
+            var minv = new Int128[n + 1];
+            Array.Fill(minv, Int128.MaxValue);
+            var used = new bool[n + 1];
+            do
+            {
+                used[j0] = true;
+                var i0 = p[j0];
+                var delta = Int128.MaxValue;
+                var j1 = 0;
+                for (var j = 1; j <= n; j++)
+                {
+                    if (used[j])
+                    {
+                        continue;
+                    }
+
+                    var current = cost[i0, j] - u[i0] - v[j];
+                    if (current < minv[j])
+                    {
+                        minv[j] = current;
+                        way[j] = j0;
+                    }
+
+                    if (minv[j] < delta)
+                    {
+                        delta = minv[j];
+                        j1 = j;
+                    }
+                }
+
+                for (var j = 0; j <= n; j++)
+                {
+                    if (used[j])
+                    {
+                        u[p[j]] += delta;
+                        v[j] -= delta;
+                    }
+                    else
+                    {
+                        minv[j] -= delta;
+                    }
+                }
+
+                j0 = j1;
+            }
+            while (p[j0] != 0);
+
+            do
+            {
+                var j1 = way[j0];
+                p[j0] = p[j1];
+                j0 = j1;
+            }
+            while (j0 != 0);
+        }
+
+        var result = Enumerable.Repeat(-1, rows).ToArray();
+        for (var j = 1; j <= n; j++)
+        {
+            var row = p[j] - 1;
+            var column = j - 1;
+            if (row >= 0 && row < rows && column < columns)
+            {
+                result[row] = column;
+            }
+        }
+
+        // Convert min-cost potentials (u_min[i] + v_min[j] <= max - w[i, j]) to max-weight duals:
+        // rowDual[i] = max - u_min[i], colDual[j] = -v_min[j] => rowDual[i] + colDual[j] >= w[i, j].
+        var rowDual = new Int128[n];
+        var colDual = new Int128[n];
+        for (var idx = 0; idx < n; idx++)
+        {
+            rowDual[idx] = max - u[idx + 1];
+            colDual[idx] = -v[idx + 1];
+        }
+
+        return new ExactAssignmentSolution(result, rowDual, colDual, max);
     }
 
     private static bool IsAllowedAlternative(MatchCandidate candidate, MatchCandidate best, ScoringMatchingOptions matching)

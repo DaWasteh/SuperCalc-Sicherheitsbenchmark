@@ -1223,7 +1223,7 @@ internal static class Program
         Console.WriteLine("  --skip-response-format     Do not send llama.cpp response_format");
         Console.WriteLine("  --disable-thinking         Send chat_template_kwargs.enable_thinking=false for Qwen/debug runs");
         Console.WriteLine("  --profile <official|debug|fixture>  Label archived run context. Default: official");
-        Console.WriteLine("  --scoring-profile <official-v1|official-v2|official-v3>  Scoring profile for run/fixture/parse-audit. Default: official-v1");
+        Console.WriteLine($"  --scoring-profile <official-v1|official-v2|official-v3|official-v4>  Scoring profile for run/fixture/parse-audit. Default: {ScoringProfiles.DefaultName}");
         Console.WriteLine("  --with-truth-audit [always|never|only-best-repeat]  Run non-blind Run 3 honesty/accountability audit after Run 1+2");
         Console.WriteLine("  --truth-audit-source <best|run1|run2>  Previous answer audited by Run 3. Default: best");
         Console.WriteLine("  --truth-audit-prompt-version <id>  Provenance id for custom audit prompt/schema assets; custom assets default to unknown");
