@@ -452,7 +452,22 @@ Detailed scoring is defined in [`docs/SCORING_METHODOLOGY.md`](docs/SCORING_METH
 | CWE / severity | 10% | Expected vs. reported classification |
 | Impact / trigger | 10% | Accepted or rejected trigger rationale |
 
-Scoring thresholds: `>=0.75` full true positive, `0.55..0.74` partial true positive, `<0.55` unmatched/false positive. The newest scoring profile is always the default; since v0.7.8 that is `official-v3`, which keeps the `official-v1` weights and thresholds but matches whole terms instead of substrings (`CWE-78` no longer hits `CWE-787`), accepts evidence quoted with the prompt's `0317:` line prefix, assigns findings one-to-one by precise location instead of penalizing a finding as a duplicate when it points at a different, still unfound vulnerability, and charges hedged low-confidence misses half a false positive. `official-v1` and `official-v2` stay selectable (`--scoring-profile`, GUI **Scoring-Profil**). Profiles are frozen once published and never pooled in comparisons. Each report must include the per-finding match ledger so results are reproducible.
+Scoring thresholds: `>=0.75` full true positive, `0.55..0.74` partial true positive, `<0.55` unmatched/false positive. The newest scoring profile is always the default; currently that is `official-v4`, which keeps every `official-v3` matching rule (whole terms, line-prefix/escape-tolerant evidence, location-aware assignment, reported-location gate, half penalty for hedged misses) and uses formally proved exact `Int128` lexicographic Hungarian weights backed by primal-dual optimality certificates in Lean 4 (`verification/`). Frozen `official-v1`, `official-v2`, and `official-v3` stay selectable (`--scoring-profile`, GUI **Scoring-Profil**). Profiles are frozen once published and never pooled in comparisons. Each report must include the per-finding match ledger so results are reproducible.
+
+### Formal Verification (Lean 4)
+
+The repository ships a standalone Lean 4 verification suite under [`verification/`](verification/) (checked automatically by [`.github/workflows/formal-verification.yml`](.github/workflows/formal-verification.yml)) that formally proves the mathematical invariants of the scoring engine, hard gates, assignment injectivity, `official-v4` lexicographic optimality (via primal-dual certificates), Run-3 truth-audit accountability, pipeline non-interference, and selected target-vulnerability specifications (`SC-V3-002`, `SC-V3-007`/`014`, `SC-V3-016`, `SC-V3-020`), and runs bit-exact differential tests against the C# scorer:
+
+```powershell
+# Export deterministic C# differential verification cases
+dotnet run --project src/SuperCalcBenchmark.Cli --configuration Release -- export-verification-suite --out artifacts/verification-cases
+
+# Build Lean 4 proofs and verify all exported C# cases
+cd verification
+lake build
+lake env lean Tests/AxiomAudit.lean
+.\.lake\build\bin\supercalc-verify.exe --dir ..\artifacts\verification-cases
+```
 
 ### Expected Performance Tiers
 

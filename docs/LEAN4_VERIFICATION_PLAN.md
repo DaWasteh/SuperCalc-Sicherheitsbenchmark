@@ -2,7 +2,7 @@
 
 Dieses Dokument beschreibt den detaillierten, schrittweisen Ablaufplan vom aktuellen Stand des Repositories bis zur vollständig integrierten formalen Verifikation mit **Lean 4** (inklusive Differential Testing gegen den C#-Scorer und GitHub-Actions-CI).
 
-> **Status:** Entwurf zur Durchsicht — noch keine Codeänderungen, keine Commits.
+> **Status:** Vollständig umgesetzt (Phasen 0 bis 6 lokal verifiziert und als Meilenstein-Commits im Branch `main` abgelegt). Entschiedene Optionen: **E1 = Option A (`official-v4`)**, **E2 = Option A (exakte `Q`/Basispunkt-Arithmetik + Banker's Rounding)**, **E3 = Lean 4.36 Core + integriertes `Std`/`Lean.Data.Json`/`bv_decide` (ohne schweres `Mathlib`)**, **E4 = Option C (schrittweise Umsetzung mit lokalen Meilenstein-Commits)**.
 
 ---
 

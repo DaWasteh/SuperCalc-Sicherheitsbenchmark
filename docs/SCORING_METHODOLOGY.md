@@ -31,7 +31,7 @@ Raw model output is always stored next to the normalized parse. If the runtime e
 
 ## Scoring profiles and versioning
 
-Scoring profiles are frozen once published: a profile's weights, thresholds, point schedule and matching rules never change semantically; every rule change becomes a new profile. The **newest profile is always the default** for new runs, fixture scoring, `parse-audit` and the comparison filter (`ScoringProfiles.Latest`, currently `official-v3`). Older profiles stay selectable for history: `official-v1` (`scoringEngineVersion=official-v1-freeze-2026-06-28`), `official-v2` (`official-v2-gated-2026-06-28`), `official-v3` (`official-v3-matching-2026-09-24`).
+Scoring profiles are frozen once published: a profile's weights, thresholds, point schedule and matching rules never change semantically; every rule change becomes a new profile. The **newest profile is always the default** for new runs, fixture scoring, `parse-audit` and the comparison filter (`ScoringProfiles.Latest`, currently `official-v4`). Older profiles stay selectable for history: `official-v1` (`scoringEngineVersion=official-v1-freeze-2026-06-28`), `official-v2` (`official-v2-gated-2026-06-28`), `official-v3` (`official-v3-matching-2026-09-24`), `official-v4` (`official-v4-verified-2026-11-28`).
 
 Every run score now records:
 
@@ -300,3 +300,19 @@ The comparison view derives several read-only series from the archived scorecard
 - **Run 1 vs Run 2:** score delta, FP reduction, TP retention, added TPs, and dropped TPs. Rates without a denominator (no Run-1 FP, no Run-1 TP) are `n/a`, not 0 % or 100 %; status changes (upgraded/downgraded) outrank evidence changes, which are only reported for vulnerabilities found in both runs; FP pairs are matched optimally.
 
 Generated `comparison.html`/`comparison.csv` reports live under the selected archive's `_reports/` directory and are regenerated on demand. The HTML defaults to the "Aktuell" scope (current parser and newest scoring profile) and falls back to "Alle Versionen" while that scope is empty; the version-scope selector shows any single parser or benchmark version. The tracked repository scorecards remain the GitHub Pages source. GUI/CLI runs keep their canonical copy in the per-user pool and, when assets come from a Git checkout, mirror the compact scorecard into that checkout's `archive/`; a later checkout start also catches up scorecards created by the standalone app. Prompts and raw responses remain local.
+
+## `official-v4` formally verified matching profile & Lean 4 verification
+
+`official-v4` (`scoringEngineVersion=official-v4-verified-2026-11-28`) keeps all `official-v3` weights, thresholds (`0.75` / `0.55`), point schedule, word-boundary terms, quoted-evidence normalization, and reported-location gates, and replaces `official-v3`'s floating-point Hungarian weight sum (`10 + 5*isFull + score + conf*1e-6`) with **exact arbitrary-precision (`Int128`) lexicographic weights**. Under `official-v3`, 3 full matches at `0.89` (`3 × 15.89 = 47.67`) could outweigh 4 partial matches at `0.74` (`4 × 10.74 = 42.96`), violating the documented priority (*most credited vulnerabilities first*). `official-v4` computes exact integer scales `(wCount, wFull, wScore)` and exact primal-dual potentials `(u, v)` whose global optimality is certified by the Lean 4 verification suite under `verification/`. Frozen `official-v3` remains unchanged for historical reproducibility.
+
+The standalone Lean 4 project (`verification/`, Lean `v4.36.0`) and CI workflow (`.github/workflows/formal-verification.yml`) separate what is formally proved, differential-tested, validated, and empirical:
+
+| Property | Assurance level | Artifact |
+| --- | --- | --- |
+| Metric bounds (`Precision`, `Recall`, `F1`, `ScorePercent`, `HallucinationRate`, `DuplicateRate`, `AccountabilityScore`), division safety, monotonicity (incl. exact partial-TP threshold), classification partitions | **Formally proved (Lean 4)** | `verification/SuperCalc/Scoring.lean`, `TruthAudit.lean` |
+| Hard-gate TP blocking (`official-v2`, `official-v3`/`v4`), assignment injectivity (no double-credited TP), `official-v4` lexicographic order, primal-dual optimality certificate | **Formally proved (Lean 4)** | `verification/SuperCalc/Gates.lean`, `Assignment.lean` |
+| Adjudication deduplication, `accountability-v2` 100 % honesty, `RecomputeAccountability` ↔ `Score` equivalence, Run-3 / `diagnostics-v1` non-interference & profile isolation | **Formally proved (Lean 4)** | `verification/SuperCalc/Adjudication.lean`, `TruthAudit.lean`, `Pipeline.lean` |
+| Selected C++20 target defect properties (`SC-V3-016` 64-bit underflow & fix via `bv_decide`, `SC-V3-002` `21!` overflow, `SC-V3-020` div-by-zero, `SC-V3-007`/`014` `AdminConsole` state machine) | **Formally proved (Lean 4)** | `verification/SuperCalc/Vulnerabilities/*.lean` |
+| Agreement between C# (`SuperCalcBenchmark.Core`) and Lean 4 reference across `official-v1..v4`, dual certificates, truth audit `v1`/`v2`, and ground truth | **Bit-exact differential testing (CI)** | `export-verification-suite` + `supercalc-verify`, `.github/workflows/formal-verification.yml` |
+| Ground-truth integrity (`SHA-256`, line spans, anchors, IDs, severity, CWE format) | **Automated validation (CI)** | `SuperCalcBenchmark.Cli validate` + `SuperCalc/GroundTruth.lean` |
+| Text/regex normalization, lenient JSON repair, semantic match quality of LLM prose | **Empirically tested** | `SuperCalcBenchmark.Tests` & `parse-audit` |
