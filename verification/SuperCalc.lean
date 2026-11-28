@@ -6,10 +6,11 @@ import SuperCalc.Gates
 import SuperCalc.Scoring
 import SuperCalc.Adjudication
 import SuperCalc.Assignment
+import SuperCalc.TruthAudit
 
 namespace SuperCalc
 
 /-- Verification library version. -/
-def verificationVersion : String := "0.3.0"
+def verificationVersion : String := "0.4.0"
 
 end SuperCalc
