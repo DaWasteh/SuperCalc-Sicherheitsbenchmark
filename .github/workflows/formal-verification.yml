@@ -1,0 +1,90 @@
+name: Formal Verification (Lean 4)
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'verification/**'
+      - 'src/SuperCalcBenchmark.Core/**'
+      - 'src/SuperCalcBenchmark.Cli/**'
+      - 'benchmarks/supercalc-v3/ground_truth.json'
+      - 'tools/response-fixtures/**'
+      - '.github/workflows/formal-verification.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'verification/**'
+      - 'src/SuperCalcBenchmark.Core/**'
+      - 'src/SuperCalcBenchmark.Cli/**'
+      - 'benchmarks/supercalc-v3/ground_truth.json'
+      - 'tools/response-fixtures/**'
+      - '.github/workflows/formal-verification.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lean4-verification:
+    name: Lean 4 Proofs & C# Differential Verification
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Cache elan & Lake build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.elan
+            verification/.lake
+          key: lean4-${{ runner.os }}-${{ hashFiles('verification/lean-toolchain', 'verification/lakefile.toml', 'verification/lake-manifest.json') }}
+          restore-keys: |
+            lean4-${{ runner.os }}-
+
+      - name: Install elan & pinned Lean 4 toolchain
+        run: |
+          if ! command -v elan >/dev/null 2>&1; then
+            curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd verification
+          lean --version
+          lake --version
+
+      - name: Build Lean 4 proofs & verifier executable
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd verification
+          lake build
+
+      - name: Audit proofs for sorry or custom axioms
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          cd verification
+          if grep -rnE '\b(sorry|admit|axiom)\b' SuperCalc/ Main.lean; then
+            echo "ERROR: Forbidden sorry/admit/axiom token found in verification sources!"
+            exit 1
+          fi
+          AUDIT_OUT=$(lake env lean Tests/AxiomAudit.lean 2>&1)
+          echo "$AUDIT_OUT"
+          if echo "$AUDIT_OUT" | grep -q "sorryAx"; then
+            echo "ERROR: sorryAx detected in axiom audit!"
+            exit 1
+          fi
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Export C# differential verification suite
+        run: |
+          dotnet run --project src/SuperCalcBenchmark.Cli --configuration Release -- export-verification-suite --out artifacts/verification-cases
+
+      - name: Run Lean 4 differential verifier against C# outputs
+        run: |
+          export PATH="$HOME/.elan/bin:$PATH"
+          verification/.lake/build/bin/supercalc-verify --dir artifacts/verification-cases

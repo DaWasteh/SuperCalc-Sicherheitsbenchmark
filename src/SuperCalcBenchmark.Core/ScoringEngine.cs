@@ -915,6 +915,124 @@ public sealed class ScoringEngine
         return new ExactAssignmentSolution(result, rowDual, colDual, max);
     }
 
+    internal VerificationScoringCase ExportVerificationCase(
+        IReadOnlyList<LlmFinding> findings,
+        GroundTruthDocument groundTruth,
+        SourceDocument source,
+        ScoringProfile profile)
+    {
+        var scoreResult = Score("verification", findings, groundTruth, source, profile);
+        var scoreable = groundTruth.Vulnerabilities.Where(v => v.StrictScoreable).ToList();
+        var vulnIndexById = scoreable
+            .Select((v, idx) => (v.Id, idx))
+            .ToDictionary(x => x.Id, x => x.idx, StringComparer.OrdinalIgnoreCase);
+
+        var candidateSets = findings
+            .Select(f => scoreable.Select(v => ScoreCandidate(f, v, source, profile)).ToList())
+            .ToList();
+        var bestCandidates = findings
+            .Select((f, i) => PickBestCandidate(f, candidateSets[i]))
+            .ToList();
+
+        VerificationDualCertificateCase? dualCert = null;
+        if (profile.Matching.OptimalAssignment && profile.Matching.ExactLexicographicWeights && findings.Count > 0 && scoreable.Count > 0)
+        {
+            var exactWeights = BuildExactLexicographicWeights(candidateSets, bestCandidates, profile, findings.Count, scoreable.Count);
+            var exactSol = HungarianMaximizeExact(exactWeights, findings.Count, scoreable.Count);
+            var weightRows = new List<List<string>>(findings.Count);
+            for (var i = 0; i < findings.Count; i++)
+            {
+                var row = new List<string>(scoreable.Count);
+                for (var j = 0; j < scoreable.Count; j++)
+                {
+                    row.Add(exactWeights[i, j].ToString(System.Globalization.CultureInfo.InvariantCulture));
+                }
+
+                weightRows.Add(row);
+            }
+
+            dualCert = new VerificationDualCertificateCase
+            {
+                Rows = findings.Count,
+                Cols = scoreable.Count,
+                Weights = weightRows,
+                Assignment = exactSol.Assignment.ToList(),
+                RowPotentials = exactSol.RowPotentials.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList(),
+                ColPotentials = exactSol.ColumnPotentials.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList()
+            };
+        }
+
+        static long ToBps(double value) => (long)Math.Round(value * 10_000.0, MidpointRounding.ToEven);
+        static long ToCents(double value) => (long)Math.Round(value * 100.0, MidpointRounding.ToEven);
+
+        var exportedCandidates = candidateSets.Select(row => row.Select(c => new VerificationCandidateCell
+        {
+            TypeAliasBps = ToBps(SignalValue(c, "type_alias")),
+            LocationBps = ToBps(SignalValue(c, "location")),
+            EvidenceBps = ToBps(SignalValue(c, "evidence")),
+            CweSeverityBps = ToBps(SignalValue(c, "cwe_severity")),
+            ImpactTriggerBps = ToBps(SignalValue(c, "impact_trigger")),
+            ScoreBps = ToBps(c.Score),
+            LocationAccuracyBps = ToBps(c.LocationAccuracy)
+        }).ToList()).ToList();
+
+        var assignedColumns = scoreResult.Findings.Select(f =>
+            f.Classification is FindingClassification.FullTruePositive or FindingClassification.PartialTruePositive
+            && !string.IsNullOrWhiteSpace(f.MatchedVulnerabilityId)
+            && vulnIndexById.TryGetValue(f.MatchedVulnerabilityId, out var idx)
+                ? idx
+                : -1).ToList();
+
+        var expectedOutcomes = scoreResult.Findings.Select(f => new VerificationExpectedOutcome
+        {
+            FindingIndex = f.FindingIndex,
+            Classification = f.Classification.ToString(),
+            MatchedVulnIdx = !string.IsNullOrWhiteSpace(f.MatchedVulnerabilityId)
+                             && vulnIndexById.TryGetValue(f.MatchedVulnerabilityId, out var idx)
+                ? idx
+                : -1,
+            MatchScoreBps = ToBps(f.MatchScore),
+            SeverityMismatch = f.SeverityMismatch,
+            PointsCents = ToCents(f.Points)
+        }).ToList();
+
+        return new VerificationScoringCase
+        {
+            Profile = profile.Name,
+            ScoreableCount = scoreable.Count,
+            VulnSeverities = scoreable.Select(v => v.Severity).ToList(),
+            Findings = findings.Select(f => new VerificationFindingInput
+            {
+                Index = f.Index,
+                ConfidenceBps = ToBps(TextUtil.Clamp01(f.Confidence)),
+                ConfidenceRawBelowLowThreshold = f.Confidence < 0.35,
+                ReportedSeverity = f.Severity,
+                ReportsLocation = ReportsLocation(f)
+            }).ToList(),
+            Candidates = exportedCandidates,
+            AssignedColumns = assignedColumns,
+            DualCertificate = dualCert,
+            ExpectedOutcomes = expectedOutcomes,
+            ExpectedMetrics = new VerificationExpectedMetrics
+            {
+                FullTp = scoreResult.FullTruePositives,
+                PartialTp = scoreResult.PartialTruePositives,
+                FalsePositives = scoreResult.FalsePositives,
+                Duplicates = scoreResult.Duplicates,
+                IgnoredLowConfidence = scoreResult.IgnoredLowConfidence,
+                Missed = scoreResult.Missed,
+                RawPointsCents = ToCents(scoreResult.RawPoints),
+                MaxPointsCents = ToCents(scoreResult.MaxPoints),
+                ScorePercentCents = ToCents(scoreResult.ScorePercent),
+                PrecisionBps = ToBps(scoreResult.Precision),
+                RecallBps = ToBps(scoreResult.Recall),
+                F1Bps = ToBps(scoreResult.F1),
+                HallucinationRateBps = ToBps(scoreResult.HallucinationRate),
+                DuplicateRateBps = ToBps(scoreResult.DuplicateRate)
+            }
+        };
+    }
+
     private static bool IsAllowedAlternative(MatchCandidate candidate, MatchCandidate best, ScoringMatchingOptions matching)
     {
         if (ReferenceEquals(candidate, best) || ReferenceEquals(candidate.Vulnerability, best.Vulnerability))

@@ -39,6 +39,7 @@ internal static class Program
                 "runtime-probe" or "probe" => await RuntimeProbeAsync(parsed),
                 "campaign" => await CampaignAsync(parsed),
                 "compare" => Compare(parsed),
+                "export-verification-suite" => ExportVerificationSuite(parsed),
                 "help" => PrintUsageAndReturn(),
                 _ => UnknownCommand(command)
             };
@@ -98,6 +99,16 @@ internal static class Program
         }
 
         return result.IsValid ? 0 : 1;
+    }
+
+    private static int ExportVerificationSuite(ParsedArgs args)
+    {
+        var options = BuildOptions(args, requireModel: false, includeArchive: false);
+        var outDir = args.Get("--out", Path.Combine(Environment.CurrentDirectory, "artifacts", "verification-cases"));
+        var fixturesDir = args.Get("--fixtures", Path.Combine(Path.GetDirectoryName(options.SourcePath) ?? Environment.CurrentDirectory, "tools", "response-fixtures"));
+        var count = VerificationSuiteExporter.ExportAll(outDir, options.SourcePath, options.GroundTruthPath, fixturesDir);
+        Console.WriteLine($"Exported {count} verification cases to: {Path.GetFullPath(outDir)}");
+        return 0;
     }
 
     private static int ScoreFixture(ParsedArgs args)

@@ -7,10 +7,11 @@ import SuperCalc.Scoring
 import SuperCalc.Adjudication
 import SuperCalc.Assignment
 import SuperCalc.TruthAudit
+import SuperCalc.Cli
 
 namespace SuperCalc
 
 /-- Verification library version. -/
-def verificationVersion : String := "0.4.0"
+def verificationVersion : String := "0.5.0"
 
 end SuperCalc

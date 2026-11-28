@@ -10,7 +10,7 @@ inductive Severity where
   | high
   | critical
   | unknown
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
 
 namespace Severity
 
