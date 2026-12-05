@@ -262,17 +262,20 @@ public static partial class RuntimeKeys
         return text;
     }
 
-    public static string DisplayBackend(string? backend) => NormalizeBackend(backend) switch
-    {
-        "vulkan" => "Vulkan",
-        "hip" => "HIP/ROCm",
-        "cuda" => "CUDA",
-        "sycl" => "SYCL",
-        "metal" => "Metal",
-        "opencl" => "OpenCL",
-        "cpu" => "CPU",
-        _ => "unbekannt"
-    };
+    public static string DisplayBackend(string? backend)
+        => string.Equals(backend?.Trim(), "mixed", StringComparison.OrdinalIgnoreCase)
+            ? "gemischt"
+            : NormalizeBackend(backend) switch
+            {
+                "vulkan" => "Vulkan",
+                "hip" => "HIP/ROCm",
+                "cuda" => "CUDA",
+                "sycl" => "SYCL",
+                "metal" => "Metal",
+                "opencl" => "OpenCL",
+                "cpu" => "CPU",
+                _ => "unbekannt"
+            };
 
     public static string Build(string? engine, string? backend, string? engineVersion)
     {

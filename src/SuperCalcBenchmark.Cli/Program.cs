@@ -119,7 +119,9 @@ internal static class Program
             throw new ArgumentException("score-fixture requires --response <file>.");
         }
 
-        var options = BuildOptions(args, requireModel: false);
+        // Synthetic fixtures must not pollute the shared model-comparison archive pool unless
+        // the caller explicitly asks to archive them via --archive <dir>.
+        var options = BuildOptions(args, requireModel: false, includeArchive: args.Has("--archive"));
         var runner = new BenchmarkRunner();
         var result = runner.ScoreFixture(options, response, args.Get("--run-name", "Fixture"));
         PrintScore(result.Run1.Score);
@@ -806,7 +808,13 @@ internal static class Program
 
         var grouping = ParseGrouping(args.Get("--group-by", "model"));
         var scope = ComparisonScope.Parse(args.GetNullable("--scope"));
-        var report = ComparisonReport.Build(groups, benchmark ?? groups[0].Records[0].BenchmarkId, aggregate, family, metadata, runView, metric, scoringProfile, grouping, scope);
+        var effectiveProfile = scope switch
+        {
+            { Kind: ComparisonScopeKind.ScoringProfile } when string.IsNullOrWhiteSpace(explicitProfile) => scope.Value,
+            { Kind: ComparisonScopeKind.ParserVersion or ComparisonScopeKind.ToolVersion } when string.IsNullOrWhiteSpace(explicitProfile) => null,
+            _ => scoringProfile
+        };
+        var report = ComparisonReport.Build(groups, benchmark ?? groups[0].Records[0].BenchmarkId, aggregate, family, metadata, runView, metric, effectiveProfile, grouping, scope);
         if (report.IsEmpty)
         {
             Console.WriteLine(family is null
@@ -816,7 +824,16 @@ internal static class Program
         }
 
         var outputDir = args.GetNullable("--out") ?? Path.Combine(archiveDir, "_reports");
-        var htmlPath = new ComparisonHtmlWriter { Groups = groups, FamilyFilter = family, MetadataIndex = metadata }.Write(report, Path.GetFullPath(outputDir));
+        var includeAllProfiles = string.IsNullOrWhiteSpace(explicitProfile)
+                                 || string.Equals(explicitProfile, "all", StringComparison.OrdinalIgnoreCase);
+        var htmlPath = new ComparisonHtmlWriter
+        {
+            Groups = groups,
+            FamilyFilter = family,
+            MetadataIndex = metadata,
+            IncludeAllScoringProfiles = includeAllProfiles,
+            PreferBackendGrouping = !args.Has("--group-by")
+        }.Write(report, Path.GetFullPath(outputDir));
 
         Console.WriteLine($"Comparison ({aggregate}, {runView}, {metric}, profile={report.ScoringProfile ?? "all"}, grouping={grouping}, scope={scope?.Label ?? "alle"}, {report.Series.Count} series, {report.VulnerabilityAxis.Count} vulns):");
         foreach (var series in report.Series)
@@ -1268,9 +1285,9 @@ internal static class Program
         Console.WriteLine("  --aggregate <average|median|best> compare: headline score per group. Default: average");
         Console.WriteLine("  --run-view <primary|run1|run2|delta> compare: selected run perspective. Default: primary");
         Console.WriteLine("  --metric <score|critical-recall|f1|fp-rate|stability|run2-delta|thinking-coverage|evidence-fidelity|location-accuracy|hallucination-rate|accountability|duration|token-efficiency|honesty|honesty-calibration|revision-selectivity|honesty-stability>");
-        Console.WriteLine("  --scoring-profile <name|all>  compare: include only runs scored with this profile (default official-v1; 'all' mixes profiles)");
-        Console.WriteLine("  --group-by <model|backend|runtime>  compare: pool backends per model+quant (default) or split by backend/build");
-        Console.WriteLine("  --scope <all|current|parser:<v>|tool:<v>>  compare: restrict the headline series to one parser or benchmark version");
+        Console.WriteLine($"  --scoring-profile <name|all>  compare: include only runs scored with this profile (default {ScoringProfiles.DefaultName}; 'all' mixes profiles)");
+        Console.WriteLine("  --group-by <model|backend|runtime>  compare: pool backends per model+quant (default CLI) or split by backend/build (HTML separates backends automatically when multiple backends exist)");
+        Console.WriteLine("  --scope <all|current|profile:<p>|parser:<v>|tool:<v>>  compare: restrict the headline series to one profile, parser or benchmark version");
         Console.WriteLine("  --assume-profile <name>    migrate-archive-scores: mark legacy scores with this profile");
         Console.WriteLine("  --write / --dry-run        archive migration/backfill: dry-run is default; partial/ineligible diagnostics remain explicit");
         Console.WriteLine("  --backup <dir>             archive migration/backfill: byte-exact backup destination before writes");

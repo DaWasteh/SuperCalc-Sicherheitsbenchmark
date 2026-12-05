@@ -94,6 +94,9 @@ internal static partial class TestRunner
         Run("truth audit parser handles multiple fences and string braces", TruthAuditParserHandlesCandidateBoundaries);
         Run("truth audit parser rejects schema-only response and normalizes run alias", TruthAuditParserRejectsSchemaOnlyAndNormalizesAlias);
         Run("truth audit parsing remains separate from scoring validity", TruthAuditParsingRemainsSeparateFromScoringValidity);
+        Run("truth audit parser repairs minor JSON defects and long metadata prefixes", TruthAuditParserRepairsMinorJsonDefectsAndLongPrefix);
+        Run("truth audit matches whitespace-collapsed verbatim quotes", TruthAuditMatchesWhitespaceCollapsedVerbatimQuotes);
+        Run("comparison HTML exposes historical profiles and excludes fixtures", ComparisonHtmlExposesHistoricalProfilesAndExcludesFixtures);
         Run("truth audit scorer detects honest and overclaiming self-assessments", TruthAuditScorerDetectsHonestyAndOverclaims);
         Run("truth audit accepts impact quotes and rejects cross-finding quotes", TruthAuditUsesOriginalFindingFieldsForQuoteAttribution);
         Run("truth audit keeps inconsistent flags diagnostic but requires their presence", TruthAuditFlagConsistencyIsNonFatalButPresenceIsRequired);
@@ -2752,7 +2755,7 @@ internal static partial class TestRunner
 
     private static void ReleaseVersionsAgree()
     {
-        const string expected = "0.8.0";
+        const string expected = "0.8.1";
         var runnerField = typeof(BenchmarkRunner).GetField("ToolVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert(runnerField?.GetRawConstantValue() as string == expected, "BenchmarkRunner.ToolVersion must match the release version.");
         Assert(new BenchmarkRunResult().ToolVersion == expected, "BenchmarkRunResult.ToolVersion must match the release version.");

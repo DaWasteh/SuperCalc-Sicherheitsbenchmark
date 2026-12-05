@@ -4,7 +4,7 @@ namespace SuperCalcBenchmark.Core;
 
 public sealed class BenchmarkRunner
 {
-    private const string ToolVersion = "0.8.0";
+    private const string ToolVersion = "0.8.1";
 
     private readonly GroundTruthStore _groundTruthStore;
     private readonly PromptBuilder _promptBuilder;
@@ -931,12 +931,19 @@ public sealed class BenchmarkRunner
         var parseMode = !response.ParseSucceeded
             ? "truth_audit_unparsed"
             : audit.IsValid == true ? "truth_audit_json" : "truth_audit_invalid";
+        var repairNotice = response.ParseRepairs.Count > 0
+            ? $"Applied lenient JSON repair ({string.Join(", ", response.ParseRepairs)})."
+            : null;
+        var warning = audit.IsValid == true
+            ? repairNotice
+            : string.Join(" ", new[] { repairNotice, string.Join(" ", audit.ValidationErrors) }.Where(text => !string.IsNullOrWhiteSpace(text)));
         return new ParseResult
         {
             AssistantContent = assistantContent,
             ParsedJson = response.ParseSucceeded,
             ParseMode = parseMode,
-            Warning = audit.IsValid == true ? null : string.Join(" ", audit.ValidationErrors)
+            Repairs = response.ParseRepairs.ToList(),
+            Warning = warning
         };
     }
 

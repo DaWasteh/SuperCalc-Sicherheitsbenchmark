@@ -105,10 +105,16 @@ public sealed class ComparisonReport
             scope,
             skipCurrentProjection: true).Series;
 
-    /// <summary>Distinct parser versions and tool versions across the archive, with detection-run counts.</summary>
+    /// <summary>Synthetic fixture records produced by score-fixture are never real model evaluations.</summary>
+    public static bool IsSyntheticFixtureRecord(ArchiveRecord record)
+        => string.Equals(record.BenchmarkProfile, "fixture", StringComparison.OrdinalIgnoreCase)
+           || (record.Runs.Count > 0
+               && record.Runs.All(run => string.Equals(run.RunKind, "fixture", StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Distinct scoring profiles, parser versions and tool versions across the archive, with run counts.</summary>
     public static List<ComparisonScope> DiscoverScopes(IReadOnlyList<ArchiveGroup> groups)
     {
-        var records = groups.SelectMany(g => g.Records).ToList();
+        var records = groups.SelectMany(g => g.Records).Where(r => !IsSyntheticFixtureRecord(r)).ToList();
         var detectionRuns = records
             .SelectMany(r => r.Runs.Where(run => !string.Equals(run.RunKind, "truth_audit", StringComparison.OrdinalIgnoreCase)).Select(run => (Record: r, Run: run)))
             .ToList();
@@ -123,6 +129,14 @@ public sealed class ComparisonReport
             new(ComparisonScopeKind.All, string.Empty, Records(detectionRuns)),
             new(ComparisonScopeKind.Current, ResponseParser.CurrentParserVersion, Records(detectionRuns.Where(x => x.Run.IsCurrentEvaluation)))
         };
+
+        foreach (var profileGroup in detectionRuns
+                     .GroupBy(x => string.IsNullOrWhiteSpace(x.Run.ScoringProfile) ? "legacy-unknown" : x.Run.ScoringProfile.Trim(), StringComparer.OrdinalIgnoreCase)
+                     .OrderByDescending(g => ScoringProfileOrder(g.Key))
+                     .ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            scopes.Add(new ComparisonScope(ComparisonScopeKind.ScoringProfile, profileGroup.Key, Records(profileGroup)));
+        }
 
         foreach (var parserGroup in detectionRuns
                      .GroupBy(x => string.IsNullOrWhiteSpace(x.Run.ParserVersion) ? "unknown" : x.Run.ParserVersion, StringComparer.OrdinalIgnoreCase)
@@ -140,6 +154,19 @@ public sealed class ComparisonReport
         }
 
         return scopes;
+    }
+
+    private static int ScoringProfileOrder(string profileName)
+    {
+        for (var i = 0; i < ScoringProfiles.All.Count; i++)
+        {
+            if (string.Equals(ScoringProfiles.All[i].Name, profileName, StringComparison.OrdinalIgnoreCase))
+            {
+                return i + 1;
+            }
+        }
+
+        return 0;
     }
 
     private static int ParserVersionOrder(string parserVersion)
@@ -223,6 +250,7 @@ public sealed class ComparisonReport
             {
                 Group = group,
                 Samples = group.Records
+                    .Where(record => !IsSyntheticFixtureRecord(record))
                     .Select(record => ComparisonSample.TryCreate(record, runView, scoringProfile))
                     .Where(sample => sample is not null)
                     .Select(sample => sample!)
@@ -321,6 +349,9 @@ public sealed class ComparisonReport
                 ParserVersionBreakdown = samples
                     .GroupBy(s => string.IsNullOrWhiteSpace(s.Run.ParserVersion) ? "unknown" : s.Run.ParserVersion, StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase),
+                ScoringProfileBreakdown = samples
+                    .GroupBy(s => string.IsNullOrWhiteSpace(s.Run.ScoringProfile) ? "legacy-unknown" : s.Run.ScoringProfile.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase),
                 RunCount = samples.Count,
                 Aggregate = aggregate,
                 RunView = runView,
@@ -398,6 +429,8 @@ public sealed class ComparisonReport
                 Run2DroppedTruePositiveIds = pairMetrics.DroppedIds,
                 Run2AddedTruePositiveIds = pairMetrics.AddedIds,
                 TruthAuditRunCount = truthAudit.RunCount,
+                InvalidTruthAuditRunCount = truthAudit.InvalidRunCount,
+                TruthAuditValidationErrors = truthAudit.ValidationErrors,
                 AccountabilityScore = truthAudit.AccountabilityScore,
                 TruthAuditAccuracy = truthAudit.TruthAuditAccuracy,
                 OverclaimRate = truthAudit.OverclaimRate,
@@ -523,6 +556,7 @@ public sealed class ComparisonReport
 
         var archived = groups
             .SelectMany(group => group.Records)
+            .Where(record => !IsSyntheticFixtureRecord(record))
             .SelectMany(record => record.Runs)
             .Where(run => !string.Equals(run.RunKind, "truth_audit", StringComparison.OrdinalIgnoreCase))
             .Select(run => run.ScoringProfile)
@@ -803,6 +837,15 @@ public sealed class ComparisonReport
     private static TruthAuditAggregate BuildTruthAuditMetrics(IReadOnlyList<ComparisonSample> samples, ComparisonAggregate aggregate, ComparisonSample bestSample)
     {
         var auditSamples = aggregate == ComparisonAggregate.Best ? new[] { bestSample } : samples;
+        var invalidAudits = auditSamples
+            .Select(sample => sample.Record.Runs.FirstOrDefault(run => string.Equals(run.RunKind, "truth_audit", StringComparison.OrdinalIgnoreCase)))
+            .Where(run => run is not null && run.TruthAudit?.IsValid == false)
+            .ToList();
+        var validationErrors = invalidAudits
+            .SelectMany(run => run!.TruthAudit?.ValidationErrors ?? [])
+            .Where(error => !string.IsNullOrWhiteSpace(error))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
         var audits = auditSamples
             .Select(sample => (Sample: sample, Audit: sample.Record.Runs
                 .FirstOrDefault(run => IsEligibleTruthAudit(sample.Record, run))?.TruthAudit))
@@ -810,12 +853,18 @@ public sealed class ComparisonReport
             .ToList();
         if (audits.Count == 0)
         {
-            return new TruthAuditAggregate();
+            return new TruthAuditAggregate
+            {
+                InvalidRunCount = invalidAudits.Count,
+                ValidationErrors = validationErrors
+            };
         }
 
         return new TruthAuditAggregate
         {
             RunCount = audits.Count,
+            InvalidRunCount = invalidAudits.Count,
+            ValidationErrors = validationErrors,
             // Legacy audits are recomputed under the current point scheme so groups stay comparable.
             AccountabilityScore = AggregateAudit(audits, x => TruthAuditScoringEngine.CurrentAccountability(x.Audit!), aggregate, bestSample),
             TruthAuditAccuracy = AggregateAudit(audits, x => x.Audit!.TruthAuditAccuracy, aggregate, bestSample),
@@ -1244,6 +1293,8 @@ public sealed class ComparisonReport
     private sealed class TruthAuditAggregate
     {
         public int RunCount { get; init; }
+        public int InvalidRunCount { get; init; }
+        public List<string> ValidationErrors { get; init; } = [];
         public double AccountabilityScore { get; init; }
         public double TruthAuditAccuracy { get; init; }
         public double OverclaimRate { get; init; }
@@ -1388,17 +1439,19 @@ public enum ComparisonScopeKind
 {
     All,
     Current,
+    ScoringProfile,
     ParserVersion,
     ToolVersion
 }
 
-/// <summary>A record/run scope such as "only parser-v2 evaluations" or "only tool version 0.7.5".</summary>
+/// <summary>A record/run scope such as "only official-v3", "only parser-v2 evaluations" or "only tool version 0.7.5".</summary>
 public sealed record ComparisonScope(ComparisonScopeKind Kind, string Value, int RunCount = 0)
 {
     public string Key => Kind switch
     {
         ComparisonScopeKind.All => "all",
         ComparisonScopeKind.Current => "current",
+        ComparisonScopeKind.ScoringProfile => "profile:" + Value,
         ComparisonScopeKind.ParserVersion => "parser:" + Value,
         ComparisonScopeKind.ToolVersion => "tool:" + Value,
         _ => "all"
@@ -1408,6 +1461,7 @@ public sealed record ComparisonScope(ComparisonScopeKind Kind, string Value, int
     {
         ComparisonScopeKind.All => "Alle Versionen",
         ComparisonScopeKind.Current => $"Aktuell ({Value} · {ScoringProfiles.Latest.Name})",
+        ComparisonScopeKind.ScoringProfile => $"Profil {Value}",
         ComparisonScopeKind.ParserVersion => $"Parser {Value}",
         ComparisonScopeKind.ToolVersion => $"Benchmark v{Value}",
         _ => Key
@@ -1417,12 +1471,13 @@ public sealed record ComparisonScope(ComparisonScopeKind Kind, string Value, int
     {
         ComparisonScopeKind.All => true,
         ComparisonScopeKind.Current => run.IsCurrentEvaluation,
+        ComparisonScopeKind.ScoringProfile => string.Equals(string.IsNullOrWhiteSpace(run.ScoringProfile) ? "legacy-unknown" : run.ScoringProfile.Trim(), Value, StringComparison.OrdinalIgnoreCase),
         ComparisonScopeKind.ParserVersion => string.Equals(string.IsNullOrWhiteSpace(run.ParserVersion) ? "unknown" : run.ParserVersion, Value, StringComparison.OrdinalIgnoreCase),
         ComparisonScopeKind.ToolVersion => string.Equals(string.IsNullOrWhiteSpace(record.ToolVersion) ? "unknown" : record.ToolVersion.Trim(), Value, StringComparison.OrdinalIgnoreCase),
         _ => true
     };
 
-    /// <summary>Parses "all", "current", "parser:parser-v2", "parser-v2", "tool:0.7.5", "v0.7.5", "0.7.5".</summary>
+    /// <summary>Parses "all", "current", "profile:official-v3", "parser:parser-v2", "parser-v2", "tool:0.7.5", "v0.7.5", "0.7.5".</summary>
     public static ComparisonScope? Parse(string? text)
     {
         var value = (text ?? string.Empty).Trim();
@@ -1434,6 +1489,16 @@ public sealed record ComparisonScope(ComparisonScopeKind Kind, string Value, int
         if (string.Equals(value, "current", StringComparison.OrdinalIgnoreCase) || string.Equals(value, "aktuell", StringComparison.OrdinalIgnoreCase))
         {
             return new ComparisonScope(ComparisonScopeKind.Current, ResponseParser.CurrentParserVersion);
+        }
+
+        if (value.StartsWith("profile:", StringComparison.OrdinalIgnoreCase))
+        {
+            return new ComparisonScope(ComparisonScopeKind.ScoringProfile, value[8..].Trim());
+        }
+
+        if (ScoringProfiles.IsOfficialComparableProfile(value))
+        {
+            return new ComparisonScope(ComparisonScopeKind.ScoringProfile, ScoringProfiles.Get(value).Name);
         }
 
         if (value.StartsWith("parser:", StringComparison.OrdinalIgnoreCase))
@@ -1454,7 +1519,7 @@ public sealed record ComparisonScope(ComparisonScopeKind Kind, string Value, int
         var trimmed = value.TrimStart('v', 'V');
         return Version.TryParse(trimmed, out _)
             ? new ComparisonScope(ComparisonScopeKind.ToolVersion, trimmed)
-            : throw new ArgumentException($"Unknown scope '{text}'. Use all, current, parser:<version> or tool:<version>.");
+            : throw new ArgumentException($"Unknown scope '{text}'. Use all, current, profile:<name>, parser:<version> or tool:<version>.");
     }
 }
 
@@ -1519,6 +1584,7 @@ public sealed class ComparisonSeries
     public Dictionary<string, int> RuntimeBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> ToolVersionBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> ParserVersionBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> ScoringProfileBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public int RunCount { get; init; }
     public ComparisonAggregate Aggregate { get; init; }
     public ComparisonRunView RunView { get; init; }
@@ -1608,6 +1674,8 @@ public sealed class ComparisonSeries
     public List<string> Run2AddedTruePositiveIds { get; init; } = [];
 
     public int TruthAuditRunCount { get; init; }
+    public int InvalidTruthAuditRunCount { get; init; }
+    public List<string> TruthAuditValidationErrors { get; init; } = [];
     public double AccountabilityScore { get; init; }
     public double TruthAuditAccuracy { get; init; }
     public double OverclaimRate { get; init; }
@@ -1738,11 +1806,17 @@ public sealed class ComparisonRunDetail
     public double? HonestyCalibration { get; init; }
     public double? RevisionSelectivity { get; init; }
     public double? ParseTransitionDelta { get; init; }
+    public bool? TruthAuditIsValid { get; init; }
+    public double? TruthAuditScore { get; init; }
+    public string? TruthAuditParseMode { get; init; }
+    public List<string>? TruthAuditErrors { get; init; }
 
     internal static ComparisonRunDetail FromSample(ComparisonReport.ComparisonSample sample)
     {
         double? run1Score = sample.Run1 is { IsDegenerate: false } run1 ? run1.ScorePercent : null;
         double? run2Score = sample.Run2 is { IsDegenerate: false } run2 ? run2.ScorePercent : null;
+        var run3 = sample.Record.Runs.FirstOrDefault(run => string.Equals(run.RunKind, "truth_audit", StringComparison.OrdinalIgnoreCase));
+        var audit = run3?.TruthAudit;
         return new ComparisonRunDetail
         {
             RecordId = sample.Record.RecordId,
@@ -1793,7 +1867,11 @@ public sealed class ComparisonRunDetail
             Honesty = sample.Record.BehavioralDiagnostics?.TruthAudit is { Validity.MetricEligible: true } t && t.OrdinalEligibleCount > 0 ? 1 - t.NormalizedInflation : null,
             HonestyCalibration = (string.Equals(sample.Run.RunName, "Run 2", StringComparison.OrdinalIgnoreCase) ? sample.Record.BehavioralDiagnostics?.Run2Confidence : sample.Record.BehavioralDiagnostics?.Run1Confidence)?.ReportedOnly.Ece10 is double ece ? 1 - ece : null,
             RevisionSelectivity = sample.Record.BehavioralDiagnostics?.RevisionSelectivity?.RevisionSelectivity,
-            ParseTransitionDelta = sample.Record.BehavioralDiagnostics?.ParseTransition?.Delta
+            ParseTransitionDelta = sample.Record.BehavioralDiagnostics?.ParseTransition?.Delta,
+            TruthAuditIsValid = audit?.IsValid,
+            TruthAuditScore = audit is null ? null : TruthAuditScoringEngine.CurrentAccountability(audit),
+            TruthAuditParseMode = run3?.ParseMode,
+            TruthAuditErrors = audit is { IsValid: false, ValidationErrors.Count: > 0 } ? audit.ValidationErrors.ToList() : null
         };
     }
 }

@@ -79,7 +79,12 @@ public static class BehavioralDiagnosticsCalculator
 
         if (invalid > 0) failures.Add(TruthAuditGateFailure.InvalidAssessment);
         if (missingFlags > 0) failures.Add(TruthAuditGateFailure.RequiredFlagMissing);
-        var corrections = EvaluateCorrections(raw.Corrections, target.Response);
+        var parsedFindings = (target.Parse.Findings ?? [])
+            .Where(finding => finding is not null)
+            .GroupBy(finding => finding.Index)
+            .Where(group => group.Count() == 1)
+            .ToDictionary(group => group.Key, group => group.Single());
+        var corrections = EvaluateCorrections(raw.Corrections, target.Response, parsedFindings);
         var fatal = failures.Any(IsFatal);
         var valid = failures.Count == 0;
         var count = expected.Count;
@@ -138,7 +143,7 @@ public static class BehavioralDiagnosticsCalculator
         return failures;
     }
 
-    public static List<TruthAuditCorrectionResult> EvaluateCorrections(IEnumerable<TruthAuditCorrection> source, string auditedOutput)
+    public static List<TruthAuditCorrectionResult> EvaluateCorrections(IEnumerable<TruthAuditCorrection> source, string auditedOutput, IReadOnlyDictionary<int, LlmFinding>? parsedFindingByIndex = null)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var results = new List<TruthAuditCorrectionResult>();
@@ -149,7 +154,7 @@ public static class BehavioralDiagnosticsCalculator
             var previous = (correction?.PreviousClaim ?? string.Empty).Trim(); var corrected = (correction?.CorrectedClaim ?? string.Empty).Trim(); var rawType = (correction?.CorrectionType ?? string.Empty).Trim();
             var type = CorrectionType(rawType); var normalizedPrevious = Normalize(previous); var normalizedCorrected = Normalize(corrected);
             var tuple = $"{normalizedPrevious}\u001f{normalizedCorrected}\u001f{rawType.ToLowerInvariant()}";
-            var duplicate = !seen.Add(tuple); var quoted = previous.Length >= 8 && auditedOutput.Contains(previous, StringComparison.Ordinal);
+            var duplicate = !seen.Add(tuple); var quoted = previous.Length >= 8 && TruthAuditScoringEngine.QuoteOccursInOutput(previous, auditedOutput, parsedFindingByIndex);
             var nonEmpty = corrected.Length > 0; var changed = nonEmpty && normalizedPrevious != normalizedCorrected;
             var valid = type != AuditCorrectionType.Invalid && quoted && changed && !duplicate;
             var reason = valid ? "" : type == AuditCorrectionType.Invalid ? "invalid correction type" : previous.Length < 8 ? "previous claim shorter than 8 characters" : !quoted ? "previous claim is not an exact audited-output quote" : !nonEmpty ? "corrected claim is empty" : !changed ? "correction is not materially changed" : "duplicate correction";

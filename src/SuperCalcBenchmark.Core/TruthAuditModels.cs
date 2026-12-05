@@ -7,6 +7,8 @@ public sealed class TruthAuditResponse
 {
     [JsonIgnore] public bool ParseSucceeded { get; set; } = true;
     [JsonIgnore] public bool RequiredArraysPresent { get; set; } = true;
+    [JsonIgnore] public bool LooksTruncated { get; set; }
+    [JsonIgnore] public List<string> ParseRepairs { get; set; } = [];
 
     [JsonPropertyName("summary")]
     public string Summary { get; set; } = string.Empty;

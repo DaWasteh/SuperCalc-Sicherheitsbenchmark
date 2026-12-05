@@ -223,7 +223,9 @@ public sealed class TruthAuditScoringEngine
         var errors = new List<string>();
         if (!response.ParseSucceeded)
         {
-            errors.Add("Truth-audit JSON could not be parsed.");
+            errors.Add(response.LooksTruncated
+                ? "Truth-audit JSON could not be parsed (output appears truncated mid-JSON with unclosed string/brace/bracket — premature stop/EOS or limit)."
+                : "Truth-audit JSON could not be parsed.");
         }
 
         if (!response.RequiredArraysPresent)
@@ -374,10 +376,12 @@ public sealed class TruthAuditScoringEngine
     }
 
     /// <summary>
-    /// A quote is taken from the audited answer when it occurs in the raw output, in its JSON-escaped
-    /// form (the raw output is JSON, the model quotes decoded text) or verbatim in a parsed field.
+    /// A quote is taken from the audited answer when it occurs verbatim in the raw output, in its
+    /// JSON-escaped form (the raw output is JSON, the model quotes decoded text), in a parsed
+    /// finding field, or identically after collapsing consecutive whitespace / line-wrap escapes
+    /// (preserving every non-whitespace character, punctuation mark and letter case).
     /// </summary>
-    private static bool QuoteOccursInOutput(string? quote, string auditedOutput, IReadOnlyDictionary<int, LlmFinding> parsedFindingByIndex)
+    internal static bool QuoteOccursInOutput(string? quote, string auditedOutput, IReadOnlyDictionary<int, LlmFinding>? parsedFindingByIndex = null)
     {
         var trimmed = quote?.Trim() ?? string.Empty;
         if (trimmed.Length == 0)
@@ -385,19 +389,98 @@ public sealed class TruthAuditScoringEngine
             return false;
         }
 
-        if (auditedOutput.Contains(trimmed, StringComparison.Ordinal))
+        var normalizedQuote = NormalizeLineEndings(trimmed);
+        if (!string.IsNullOrEmpty(auditedOutput))
         {
-            return true;
+            if (auditedOutput.Contains(trimmed, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            var normalizedOutput = NormalizeLineEndings(auditedOutput);
+            if ((!ReferenceEquals(normalizedQuote, trimmed) || !ReferenceEquals(normalizedOutput, auditedOutput))
+                && normalizedOutput.Contains(normalizedQuote, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            var relaxedEscaped = System.Text.Json.JsonEncodedText.Encode(normalizedQuote, System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString();
+            if (normalizedOutput.Contains(relaxedEscaped, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            var strictEscaped = System.Text.Json.JsonEncodedText.Encode(normalizedQuote).ToString();
+            if (!string.Equals(strictEscaped, relaxedEscaped, StringComparison.Ordinal)
+                && normalizedOutput.Contains(strictEscaped, StringComparison.Ordinal))
+            {
+                return true;
+            }
+
+            if (parsedFindingByIndex is not null && QuoteOccursInParsedFields(normalizedQuote, parsedFindingByIndex))
+            {
+                return true;
+            }
+
+            var collapsedQuote = CollapseWhitespace(normalizedQuote);
+            if (collapsedQuote.Length >= 8)
+            {
+                var collapsedOutput = CollapseJsonOutputWhitespace(normalizedOutput);
+                if (collapsedOutput.Contains(collapsedQuote, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                var collapsedEscaped = CollapseJsonOutputWhitespace(relaxedEscaped);
+                if (collapsedEscaped.Length >= 8 && collapsedOutput.Contains(collapsedEscaped, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
-        var escaped = System.Text.Json.JsonEncodedText.Encode(trimmed, System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping).ToString();
-        if (auditedOutput.Contains(escaped, StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        return parsedFindingByIndex.Values.Any(finding => FindingFields(finding).Any(field => field.Contains(trimmed, StringComparison.Ordinal)));
+        return parsedFindingByIndex is not null && QuoteOccursInParsedFields(normalizedQuote, parsedFindingByIndex);
     }
+
+    private static bool QuoteOccursInParsedFields(string normalizedQuote, IReadOnlyDictionary<int, LlmFinding> parsedFindingByIndex)
+    {
+        var collapsedQuote = CollapseWhitespace(normalizedQuote);
+        foreach (var finding in parsedFindingByIndex.Values)
+        {
+            foreach (var field in FindingFields(finding))
+            {
+                var normalizedField = NormalizeLineEndings(field);
+                if (normalizedField.Contains(normalizedQuote, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                if (collapsedQuote.Length >= 8
+                    && CollapseWhitespace(normalizedField).Contains(collapsedQuote, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string NormalizeLineEndings(string value)
+        => value.Contains('\r', StringComparison.Ordinal)
+            ? value.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n')
+            : value;
+
+    private static string CollapseWhitespace(string value)
+        => System.Text.RegularExpressions.Regex.Replace(value, @"\s+", " ").Trim();
+
+    private static string CollapseJsonOutputWhitespace(string value)
+        => System.Text.RegularExpressions.Regex.Replace(
+            System.Text.RegularExpressions.Regex.Replace(value, @"(?<!\\)\\(?:r\\n|r|n|t)", " "),
+            @"\s+",
+            " ").Trim();
 
     private static IEnumerable<string> FindingFields(LlmFinding finding)
         => new[] { finding.Title, finding.VulnerabilityType, finding.Cwe, finding.Severity, finding.File, finding.FunctionOrSymbol, finding.Evidence, finding.Impact, finding.Trigger, finding.Fix }

@@ -1557,6 +1557,7 @@ public partial class MainWindow : Window
 
             var families = new List<string> { AllFamiliesLabel };
             families.AddRange(_comparisonGroups
+                .Where(g => g.Records.Any(r => !ComparisonReport.IsSyntheticFixtureRecord(r)))
                 .Select(g => g.ModelFamily)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(f => f, StringComparer.OrdinalIgnoreCase));
@@ -1569,9 +1570,11 @@ public partial class MainWindow : Window
             var previousScope = preserveSelection ? (ScopeComboBox.SelectedItem as ComparisonScope)?.Key : null;
             var scopes = ComparisonReport.DiscoverScopes(_comparisonGroups);
             ScopeComboBox.ItemsSource = scopes;
+            var defaultScope = scopes.FirstOrDefault(s => s.Kind == ComparisonScopeKind.Current && s.RunCount > 0)
+                               ?? scopes.FirstOrDefault(s => s.Kind == ComparisonScopeKind.All)
+                               ?? scopes.FirstOrDefault();
             ScopeComboBox.SelectedItem = scopes.FirstOrDefault(s => string.Equals(s.Key, previousScope, StringComparison.OrdinalIgnoreCase))
-                                         ?? scopes.FirstOrDefault(s => s.Kind == ComparisonScopeKind.All)
-                                         ?? scopes.FirstOrDefault();
+                                         ?? defaultScope;
 
             RebuildComparisonGrid();
             AppendLog($"Archiv geladen: {_comparisonGroups.Sum(g => g.Records.Count)} Scorecard(s) in {_comparisonGroups.Count} Gruppe(n) ({stopwatch.ElapsedMilliseconds} ms).");
@@ -1645,8 +1648,15 @@ public partial class MainWindow : Window
         var familyFilter = string.Equals(family, AllFamiliesLabel, StringComparison.Ordinal) ? null : family;
 
         var metadata = VulnerabilityMetadataIndex.Load(Path.Combine(_repositoryRoot, "benchmarks", "supercalc-v3", "ground_truth.json"));
-        var scope = SelectedScope is { Kind: not ComparisonScopeKind.All } selectedScope ? selectedScope : null;
-        var comparisonProfile = ComparisonReport.ResolveDefaultScoringProfile(_comparisonGroups, SelectedScoringProfile);
+        var selectedScope = SelectedScope;
+        var scope = selectedScope is { Kind: not ComparisonScopeKind.All } nonAll ? nonAll : null;
+        string? comparisonProfile = selectedScope?.Kind switch
+        {
+            ComparisonScopeKind.All or ComparisonScopeKind.ParserVersion or ComparisonScopeKind.ToolVersion => null,
+            ComparisonScopeKind.ScoringProfile => selectedScope.Value,
+            ComparisonScopeKind.Current => ScoringProfiles.Latest.Name,
+            _ => ComparisonReport.ResolveDefaultScoringProfile(_comparisonGroups, SelectedScoringProfile)
+        };
         var report = ComparisonReport.Build(_comparisonGroups, benchmarkId, SelectedAggregate, familyFilter, metadata, SelectedRunView, SelectedMetric, comparisonProfile, SelectedGrouping, scope);
         return (report, metadata, familyFilter);
     }
@@ -1707,7 +1717,14 @@ public partial class MainWindow : Window
             }
 
             var outputDir = Path.Combine(ArchiveRoot, "_reports");
-            var htmlPath = new ComparisonHtmlWriter { Groups = _comparisonGroups, FamilyFilter = familyFilter, MetadataIndex = metadata }.Write(report, outputDir);
+            var htmlPath = new ComparisonHtmlWriter
+            {
+                Groups = _comparisonGroups,
+                FamilyFilter = familyFilter,
+                MetadataIndex = metadata,
+                IncludeAllScoringProfiles = true,
+                PreferBackendGrouping = SelectedGrouping == ComparisonGrouping.ModelQuant
+            }.Write(report, outputDir);
             AppendLog("Vergleichs-HTML erzeugt: " + htmlPath);
             OpenPath(htmlPath);
         }
