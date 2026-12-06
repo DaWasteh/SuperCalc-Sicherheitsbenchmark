@@ -212,6 +212,9 @@ public sealed class AutoTunerLaunch
     [JsonPropertyName("main_gpu")] public int? MainGpu { get; init; }
     [JsonPropertyName("parallel")] public int? Parallel { get; init; }
     [JsonPropertyName("thinking")] public bool? Thinking { get; init; }
+    [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; init; }
+    [JsonPropertyName("reasoning_budget")] public int? ReasoningBudget { get; init; }
+    [JsonPropertyName("reasoning_format")] public string? ReasoningFormat { get; init; }
     [JsonPropertyName("profile")] public string? Profile { get; init; }
     [JsonPropertyName("performance_target")] public string? PerformanceTarget { get; init; }
 }
@@ -290,6 +293,11 @@ public sealed class AutoTunerStatus
             KvTypeV = Launch?.KvTypeV,
             FlashAttention = Launch?.FlashAttention,
             SpecType = Launch?.SpecType,
+            ReasoningEffort = !string.IsNullOrWhiteSpace(Launch?.ReasoningEffort)
+                ? Launch.ReasoningEffort.Trim().ToLowerInvariant()
+                : (Launch?.Thinking == false ? "off" : null),
+            ReasoningBudget = Launch?.ReasoningBudget,
+            ReasoningFormat = Launch?.ReasoningFormat,
             DraftModel = Model?.DraftModelPath,
             MmProj = Model?.MmProjPath,
             Environment = new Dictionary<string, string>(Environment, StringComparer.OrdinalIgnoreCase),

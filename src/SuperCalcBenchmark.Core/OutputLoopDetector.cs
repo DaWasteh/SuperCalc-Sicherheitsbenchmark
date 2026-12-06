@@ -20,6 +20,13 @@ public static partial class OutputLoopDetector
     private const int MinimumRunawayListNumber = 30;
     private const int MinimumRepeatedTopicOccurrences = 3;
     private const int MinimumRepeatedTopicHeadings = 10;
+    public const int DefaultStreamingWindowChars = 32_768;
+    private const int MaxSuffixCyclePeriod = 1_200;
+    private const int MinShortLineLength = 3;
+    private const int ContentShortLineSpamCount = 40;
+    private const int ExtremeReasoningLineMinLength = 80;
+    private const int ExtremeReasoningLineOccurrences = 16;
+    private const int ExtremeReasoningShortLineSpamCount = 80;
 
     private static readonly HashSet<string> TopicStopWords = new(StringComparer.Ordinal)
     {
@@ -46,6 +53,8 @@ public static partial class OutputLoopDetector
         AddRepeatedParagraphs(text, candidates);
         AddRepeatedWordShingles(text, candidates);
         AddRepeatedEnumeratedTopics(text, candidates);
+        AddConsecutiveSuffixCycle(text, minRepeats: 8, minTotalChars: 480, minShortTokenRepeats: 80, candidates);
+        AddRepeatedShortLines(text, minimumOccurrences: ContentShortLineSpamCount, minimumDominanceRatio: 0.60, candidates);
 
         var ordered = candidates
             .GroupBy(candidate => $"{candidate.Kind}\n{candidate.Snippet}", StringComparer.Ordinal)
@@ -60,6 +69,79 @@ public static partial class OutputLoopDetector
 
         var summary = BuildSummary(text, ordered, suspected);
         return new OutputLoopDiagnostics(suspected, summary, ordered);
+    }
+
+    /// <summary>
+    /// Constant-time (O(window)) live analysis over the trailing portion of a growing stream.
+    /// Avoids O(N^2) allocations and regex scans on multi-hundred-kilobyte outputs.
+    /// </summary>
+    public static OutputLoopDiagnostics AnalyzeStreamingWindow(string? text, int maxWindowChars = DefaultStreamingWindowChars, int maxCandidates = 5)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return new OutputLoopDiagnostics(false, "empty output", Array.Empty<RepetitionCandidate>());
+        }
+
+        var window = SliceTail(text, maxWindowChars);
+        return Analyze(window, maxCandidates);
+    }
+
+    /// <summary>
+    /// Ultra-conservative loop detector dedicated to live <c>reasoning_content</c> (thinking).
+    /// Legitimate reasoning models frequently revisit bounded checklists or re-verify candidate
+    /// lists several times; this method ignores moderate repetition and only flags unambiguous
+    /// degenerate loops (e.g. verbatim back-to-back cycles or >=16 identical long lines in 32 KB).
+    /// </summary>
+    public static OutputLoopDiagnostics AnalyzeExtremeReasoningLoop(string? text, int maxWindowChars = DefaultStreamingWindowChars, int maxCandidates = 3)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return new OutputLoopDiagnostics(false, "empty output", Array.Empty<RepetitionCandidate>());
+        }
+
+        var window = SliceTail(text, maxWindowChars);
+        var candidates = new List<RepetitionCandidate>();
+
+        // 1. Exact back-to-back periodic cycle at the tail of the stream.
+        AddConsecutiveSuffixCycle(window, minRepeats: 16, minTotalChars: 2_400, minShortTokenRepeats: 200, candidates);
+
+        // 2. Identical normalized long line repeated >= 16 times inside the trailing 32 KB window.
+        var longLines = window.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Split('\n')
+            .Select(NormalizeWhitespace)
+            .Where(line => line.Length >= ExtremeReasoningLineMinLength);
+        AddGroupedCandidates(longLines, "extreme repeated thinking line", ExtremeReasoningLineOccurrences, candidates);
+
+        // 3. Identical paragraph (>= 100 chars) repeated >= 12 times inside the trailing 32 KB window.
+        var paragraphs = ParagraphSplitter().Split(window)
+            .Select(NormalizeWhitespace)
+            .Where(paragraph => paragraph.Length >= MinimumRepeatedParagraphLength);
+        AddGroupedCandidates(paragraphs, "extreme repeated thinking paragraph", minimumOccurrences: 12, candidates);
+
+        // 4. Short-line spam dominating >= 60% of trailing lines (>= 80 identical lines).
+        AddRepeatedShortLines(SliceTail(window, 16_384), ExtremeReasoningShortLineSpamCount, minimumDominanceRatio: 0.60, candidates);
+
+        var ordered = candidates
+            .GroupBy(candidate => $"{candidate.Kind}\n{candidate.Snippet}", StringComparer.Ordinal)
+            .Select(group => group.OrderByDescending(candidate => candidate.Occurrences).First())
+            .OrderByDescending(CandidateWeight)
+            .Take(Math.Max(1, maxCandidates))
+            .ToList();
+
+        var suspected = ordered.Count > 0;
+        var summary = BuildSummary(window, ordered, suspected);
+        return new OutputLoopDiagnostics(suspected, summary, ordered);
+    }
+
+    public static string SliceTail(string text, int maxWindowChars)
+    {
+        if (maxWindowChars <= 0 || text.Length <= maxWindowChars)
+        {
+            return text;
+        }
+
+        return text[^maxWindowChars..];
     }
 
     private static void AddRepeatedLines(string text, List<RepetitionCandidate> candidates)
@@ -94,9 +176,10 @@ public static partial class OutputLoopDetector
         }
 
         var shingles = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (var index = 0; index <= tokens.Count - ShingleSize; index += ShingleStride)
+        var tokenArray = tokens.ToArray();
+        for (var index = 0; index <= tokenArray.Length - ShingleSize; index += ShingleStride)
         {
-            var shingle = string.Join(' ', tokens.Skip(index).Take(ShingleSize));
+            var shingle = string.Join(' ', tokenArray, index, ShingleSize);
             shingles[shingle] = shingles.TryGetValue(shingle, out var count) ? count + 1 : 1;
         }
 
@@ -105,6 +188,134 @@ public static partial class OutputLoopDetector
             candidates.Add(new RepetitionCandidate("repeated 24-token span", Truncate(group.Key), group.Value));
         }
     }
+
+    private static void AddConsecutiveSuffixCycle(
+        string text,
+        int minRepeats,
+        int minTotalChars,
+        int minShortTokenRepeats,
+        List<RepetitionCandidate> candidates)
+    {
+        var trimmed = text.TrimEnd();
+        if (trimmed.Length < Math.Min(minTotalChars, minShortTokenRepeats))
+        {
+            return;
+        }
+
+        var tail = trimmed.Length > 16_384 ? trimmed.AsSpan(trimmed.Length - 16_384) : trimmed.AsSpan();
+        var maxPeriod = Math.Min(MaxSuffixCyclePeriod, tail.Length / 4);
+        var bestPeriod = 0;
+        var bestRepeats = 0;
+        var bestCovered = 0;
+
+        for (var period = 1; period <= maxPeriod; period++)
+        {
+            // Fast mismatch reject on the last and first character of the candidate period.
+            var lastIdx = tail.Length - 1;
+            if (tail[lastIdx] != tail[lastIdx - period] || tail[lastIdx - period + 1] != tail[lastIdx - (2 * period) + 1])
+            {
+                continue;
+            }
+
+            var unit = tail.Slice(tail.Length - period, period);
+            var repeats = 1;
+            var cursor = tail.Length - (2 * period);
+            while (cursor >= 0 && tail.Slice(cursor, period).SequenceEqual(unit))
+            {
+                repeats++;
+                cursor -= period;
+            }
+
+            var requiredRepeats = period < 16 ? Math.Max(minRepeats, minShortTokenRepeats) : minRepeats;
+            var covered = repeats * period;
+            if (repeats < requiredRepeats)
+            {
+                continue;
+            }
+
+            if (period >= 16 && covered < minTotalChars)
+            {
+                continue;
+            }
+
+            if (period < 16 && covered < Math.Min(minTotalChars, minShortTokenRepeats))
+            {
+                continue;
+            }
+
+            // Ignore pure whitespace repetitions (handled cleanly by trimming / normal padding).
+            var hasNonWhitespace = false;
+            for (var k = 0; k < unit.Length; k++)
+            {
+                if (!char.IsWhiteSpace(unit[k]))
+                {
+                    hasNonWhitespace = true;
+                    break;
+                }
+            }
+
+            if (!hasNonWhitespace)
+            {
+                continue;
+            }
+
+            if (covered > bestCovered || (covered == bestCovered && period < bestPeriod))
+            {
+                bestPeriod = period;
+                bestRepeats = repeats;
+                bestCovered = covered;
+                // Shortest strong cycle covering most of the tail is already unambiguous.
+                if (bestCovered >= tail.Length * 3 / 4)
+                {
+                    break;
+                }
+            }
+        }
+
+        if (bestPeriod > 0)
+        {
+            var snippet = Truncate(tail.Slice(tail.Length - bestPeriod, bestPeriod).ToString());
+            if (snippet.Length > 0)
+            {
+                candidates.Add(new RepetitionCandidate("consecutive suffix cycle", snippet, bestRepeats));
+            }
+        }
+    }
+
+    private static void AddRepeatedShortLines(
+        string text,
+        int minimumOccurrences,
+        double minimumDominanceRatio,
+        List<RepetitionCandidate> candidates)
+    {
+        var nonEmptyLines = text.Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Split('\n')
+            .Select(NormalizeWhitespace)
+            .Where(line => line.Length >= MinShortLineLength)
+            .ToList();
+
+        if (nonEmptyLines.Count < minimumOccurrences)
+        {
+            return;
+        }
+
+        var top = nonEmptyLines
+            .GroupBy(line => line, StringComparer.Ordinal)
+            .Select(group => (Line: group.Key, Count: group.Count()))
+            .OrderByDescending(entry => entry.Count)
+            .FirstOrDefault();
+
+        if (top.Count >= minimumOccurrences
+            && (top.Count / (double)nonEmptyLines.Count) >= minimumDominanceRatio
+            && !IsBenignStructuralLine(top.Line))
+        {
+            candidates.Add(new RepetitionCandidate("repeated short line spam", Truncate(top.Line), top.Count));
+        }
+    }
+
+    private static bool IsBenignStructuralLine(string line)
+        => line.All(ch => ch is '-' or '=' or '*' or '#' or '_');
 
     private static void AddGroupedCandidates(
         IEnumerable<string> snippets,
@@ -355,6 +566,10 @@ public static partial class OutputLoopDetector
             "repeated paragraph" => candidate.Occurrences >= 3 && candidate.Snippet.Length >= 140,
             "repeated 24-token span" => candidate.Occurrences >= 6 && candidate.Snippet.Length >= 140,
             "runaway enumerated topic cycle" => candidate.Occurrences >= MinimumRepeatedTopicHeadings,
+            "consecutive suffix cycle" => candidate.Occurrences >= 8,
+            "repeated short line spam" => candidate.Occurrences >= ContentShortLineSpamCount,
+            "extreme repeated thinking line" => candidate.Occurrences >= ExtremeReasoningLineOccurrences,
+            "extreme repeated thinking paragraph" => candidate.Occurrences >= 12,
             _ => candidate.Occurrences >= 6 && candidate.Snippet.Length >= 140
         };
     }

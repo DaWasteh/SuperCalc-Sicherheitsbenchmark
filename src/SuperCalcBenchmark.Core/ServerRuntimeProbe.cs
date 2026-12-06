@@ -85,7 +85,10 @@ public sealed class ServerRuntimeProbe : IDisposable
         List<string>? notes = null)
     {
         notes ??= [];
-        var launch = process is not null ? ParseLlamaServerArguments(LocalProcessInspector.Tokenize(process.CommandLine)) : new LlamaServerArguments();
+        var rawCmd = process?.CommandLine ?? autoTunerRuntime?.CommandLine;
+        var launch = !string.IsNullOrWhiteSpace(rawCmd)
+            ? ParseLlamaServerArguments(LocalProcessInspector.Tokenize(rawCmd))
+            : new LlamaServerArguments();
 
         // ---- engine ----
         string engine;
@@ -207,6 +210,11 @@ public sealed class ServerRuntimeProbe : IDisposable
             KvTypeV = FirstNonEmpty(autoTunerRuntime?.KvTypeV, launch.KvTypeV),
             FlashAttention = FirstNonEmpty(autoTunerRuntime?.FlashAttention, launch.FlashAttention),
             SpecType = FirstNonEmpty(autoTunerRuntime?.SpecType, launch.SpecType),
+            ReasoningEffort = FirstNonEmpty(autoTunerRuntime?.ReasoningEffort, launch.ReasoningEffort, observed.ReasoningEffort),
+            ReasoningBudget = autoTunerRuntime?.ReasoningBudget ?? launch.ReasoningBudget ?? observed.ReasoningBudget,
+            ReasoningFormat = FirstNonEmpty(autoTunerRuntime?.ReasoningFormat, launch.ReasoningFormat, observed.ReasoningFormat),
+            ReasoningPreserve = autoTunerRuntime?.ReasoningPreserve ?? launch.ReasoningPreserve,
+            ChatTemplateKwargs = FirstNonEmpty(autoTunerRuntime?.ChatTemplateKwargs, launch.ChatTemplateKwargs),
             DraftModel = FirstNonEmpty(autoTunerRuntime?.DraftModel, launch.DraftModel),
             MmProj = FirstNonEmpty(autoTunerRuntime?.MmProj, launch.MmProj),
             SamplerSettings = FirstNonEmpty(observed.SamplerSettings, autoTunerRuntime?.SamplerSettings),
@@ -306,6 +314,11 @@ public sealed class ServerRuntimeProbe : IDisposable
         public string? KvTypeV { get; set; }
         public string? FlashAttention { get; set; }
         public string? SpecType { get; set; }
+        public string? ReasoningEffort { get; set; }
+        public int? ReasoningBudget { get; set; }
+        public string? ReasoningFormat { get; set; }
+        public bool? ReasoningPreserve { get; set; }
+        public string? ChatTemplateKwargs { get; set; }
         public string? DraftModel { get; set; }
         public string? MmProj { get; set; }
         public string? Device { get; set; }
@@ -401,6 +414,37 @@ public sealed class ServerRuntimeProbe : IDisposable
                 case "--spec-type":
                     result.SpecType = Take();
                     break;
+                case "--reasoning-effort":
+                    result.ReasoningEffort = Take()?.Trim().ToLowerInvariant();
+                    break;
+                case "--reasoning-budget":
+                    result.ReasoningBudget = ParseInt(Take());
+                    break;
+                case "--reasoning-format":
+                    result.ReasoningFormat = Take()?.Trim().ToLowerInvariant();
+                    break;
+                case "--reasoning":
+                    {
+                        var mode = Take()?.Trim().ToLowerInvariant();
+                        if (!string.IsNullOrWhiteSpace(mode))
+                        {
+                            result.ReasoningEffort ??= mode is "off" or "none" or "false" or "0" ? "off" : mode;
+                        }
+                        break;
+                    }
+                case "--reasoning-preserve":
+                    result.ReasoningPreserve = true;
+                    break;
+                case "--chat-template-kwargs":
+                    {
+                        var kwargs = Take();
+                        if (!string.IsNullOrWhiteSpace(kwargs))
+                        {
+                            result.ChatTemplateKwargs = kwargs;
+                            result.ReasoningEffort ??= TryExtractReasoningEffortFromKwargs(kwargs);
+                        }
+                        break;
+                    }
                 case "-md":
                 case "--model-draft":
                     result.DraftModel = Take();
@@ -416,6 +460,121 @@ public sealed class ServerRuntimeProbe : IDisposable
         }
 
         return result;
+    }
+
+    public static string? TryExtractReasoningEffortFromKwargs(string? kwargsJson)
+    {
+        if (string.IsNullOrWhiteSpace(kwargsJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(kwargsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            if (doc.RootElement.TryGetProperty("reasoning_effort", out var effort) && effort.ValueKind == JsonValueKind.String)
+            {
+                var value = effort.GetString()?.Trim().ToLowerInvariant();
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    return value;
+                }
+            }
+
+            if (doc.RootElement.TryGetProperty("enable_thinking", out var thinking))
+            {
+                if (thinking.ValueKind == JsonValueKind.False)
+                {
+                    return "off";
+                }
+
+                if (thinking.ValueKind == JsonValueKind.True)
+                {
+                    return "on";
+                }
+            }
+
+            if (doc.RootElement.TryGetProperty("thinking_budget", out var budget) && budget.TryGetInt32(out var budgetValue))
+            {
+                return budgetValue == 0 ? "off" : $"budget:{budgetValue}";
+            }
+        }
+        catch (JsonException)
+        {
+            // Best-effort diagnostics only.
+        }
+
+        return null;
+    }
+
+    /// <summary>Resolves the effective reasoning-effort label and provenance for a benchmark run.</summary>
+    public static (string Effort, string Source) ResolveEffectiveReasoningEffort(BenchmarkOptions options, ServerRuntimeInfo? runtime)
+    {
+        var requested = NormalizeRequestedEffort(options.ReasoningEffort);
+        if (options.DisableThinking || string.Equals(requested, "off", StringComparison.Ordinal))
+        {
+            return ("off", options.DisableThinking ? "request_disable_thinking" : "request_reasoning_effort");
+        }
+
+        if (!string.IsNullOrWhiteSpace(requested) && !string.Equals(requested, "default", StringComparison.Ordinal))
+        {
+            return (requested, "request_reasoning_effort");
+        }
+
+        if (!string.IsNullOrWhiteSpace(runtime?.ReasoningEffort))
+        {
+            var serverEffort = runtime.ReasoningEffort.Trim().ToLowerInvariant();
+            if (serverEffort is "none" or "false" or "0" or "off")
+            {
+                return ("off", "server_flag");
+            }
+
+            if (!string.Equals(serverEffort, "auto", StringComparison.Ordinal)
+                && !string.Equals(serverEffort, "default", StringComparison.Ordinal))
+            {
+                return (serverEffort, "server_flag");
+            }
+        }
+
+        if (runtime?.ReasoningBudget is int budget)
+        {
+            if (budget == 0)
+            {
+                return ("off", "server_budget");
+            }
+
+            if (budget > 0)
+            {
+                return ($"budget:{budget}", "server_budget");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(runtime?.ChatTemplateKwargs))
+        {
+            var fromKwargs = TryExtractReasoningEffortFromKwargs(runtime.ChatTemplateKwargs);
+            if (!string.IsNullOrWhiteSpace(fromKwargs))
+            {
+                return (fromKwargs, "chat_template_kwargs");
+            }
+        }
+
+        return ("default", "model_default");
+    }
+
+    public static string? NormalizeRequestedEffort(string? value)
+    {
+        var trimmed = (value ?? string.Empty).Trim().ToLowerInvariant();
+        if (trimmed.Length == 0 || trimmed is "default" or "standard" or "auto")
+        {
+            return null;
+        }
+
+        return trimmed is "none" or "disabled" or "false" or "0" ? "off" : trimmed;
     }
 
     private static bool IsNumeric(string value) => double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _);
@@ -436,6 +595,9 @@ public sealed class ServerRuntimeProbe : IDisposable
         public int? ContextSize { get; set; }
         public int? TotalSlots { get; set; }
         public string? SamplerSettings { get; set; }
+        public string? ReasoningEffort { get; set; }
+        public int? ReasoningBudget { get; set; }
+        public string? ReasoningFormat { get; set; }
         public bool LooksOpenAiCompatible { get; set; }
     }
 
@@ -487,6 +649,21 @@ public sealed class ServerRuntimeProbe : IDisposable
             }
 
             observed.SamplerSettings = ReadSamplerSettings(settings);
+        }
+
+        if (root.TryGetProperty("reasoning_format", out var rFmt))
+        {
+            observed.ReasoningFormat = ReadString(rFmt)?.Trim().ToLowerInvariant();
+        }
+
+        if (root.TryGetProperty("reasoning_budget", out var rBudget) && rBudget.TryGetInt32(out var parsedBudget))
+        {
+            observed.ReasoningBudget = parsedBudget;
+        }
+
+        if (root.TryGetProperty("reasoning_effort", out var rEffort))
+        {
+            observed.ReasoningEffort = ReadString(rEffort)?.Trim().ToLowerInvariant();
         }
     }
 

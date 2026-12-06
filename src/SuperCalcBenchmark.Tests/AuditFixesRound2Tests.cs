@@ -56,7 +56,7 @@ internal static partial class TestRunner
         var kat = ModelIdentity.Parse("Kwaipilot_KAT-Coder-V2.5-Dev-Q6_K_L.gguf", serverFtype: "Q6_K");
         Assert(kat.Quant == "Q6_K_L", $"Q6_K_L refines the Q6_K ftype, got {kat.Quant}");
         var gptOss = ModelIdentity.Parse("gpt-oss-20b-UD-Q8_K_XL.gguf", serverFtype: "Q8_0");
-        Assert(gptOss.Quant == "UD_Q8_K_XL" && gptOss.Family == "gpt-oss-20b", $"UD-Q8_K_XL refines Q8_0, got {gptOss.Family}__{gptOss.Quant}");
+        Assert(gptOss.Quant == "Q8_K_XL" && gptOss.QuantMethod == "UD" && gptOss.Family == "gpt-oss-20b", $"UD-Q8_K_XL refines Q8_0 with separate UD method, got {gptOss.Family}__{gptOss.Quant} (method={gptOss.QuantMethod})");
         var contradiction = ModelIdentity.Parse("model-Q4_K_M.gguf", serverFtype: "Q8_0");
         Assert(contradiction.Quant == "Q8_0", "a contradicting name still loses to the server ftype");
         Assert(ModelIdentity.Parse("Bonsai-8B-Q1_0.gguf").Quant == "Q1_0", "Q1_0 is a recognized quant");

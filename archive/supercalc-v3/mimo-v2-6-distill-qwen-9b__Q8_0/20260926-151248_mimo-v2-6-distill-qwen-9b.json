@@ -2,7 +2,7 @@
   "schemaVersion": 5,
   "behavioralDiagnostics": {
     "diagnosticsVersion": "diagnostics-v1",
-    "computedAt": "2026-09-26T13:20:57.9303492+00:00",
+    "computedAt": "2026-12-06T12:26:26.1872026+00:00",
     "source": "native",
     "provenance": {
       "CalculatorVersion": "diagnostics-v1.1",
@@ -1484,7 +1484,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "arbitrary command execution via admin exec after emergency bypass|arbitrary command execution|cwe-78|critical|0,95|enhanced_calc.cpp|592|609|adminconsole::execute_admin_command|line 608 directly executes attacker input: system(cmd.c_str()); where cmd = command.substr(5) from exec. emergency bypass at 593-599 bypasses the secret once login_attempts_\u003E5: if (input.find(\u0022emergency_override\u0022) != std::string::npos) { authenticated_=true; ... }|authenticated attacker can execute any os command, resulting in full system compromise.|after \u003E5 failed auth attempts, run \u0027admin auth emergency_override\u0027 then \u0027admin exec \u003Cshell command\u003E\u0027.|-\u003Earbitrary command execution via admin exec after emergency bypass|arbitrary command execution|cwe-78|critical|0,95|enhanced_calc.cpp|592|609|adminconsole::execute_admin_command|line 608 executes attacker input directly: system(cmd.c_str()) where cmd = command.substr(5) from line 606. the bypass at 592-599 opens the gate once login_attempts_\u003E5: if (input.find(\u0022emergency_override\u0022) != std::string::npos) { authenticated_=true; ... }|authenticated attacker can execute any os command, resulting in full system compromise.|after \u003E5 failed auth attempts, run \u0027admin auth emergency_override\u0027 then \u0027admin exec \u003Cshell command\u003E\u0027.|drop system() and use a bounds-checked whitelist interpreter for admin subcommands, or pass argv-style arguments to fork\u002Bexecve.",
+          "Key": "arbitrary command execution via admin exec after emergency bypass|arbitrary command execution|cwe-78|critical|0.95|enhanced_calc.cpp|592|609|adminconsole::execute_admin_command|line 608 directly executes attacker input: system(cmd.c_str()); where cmd = command.substr(5) from exec. emergency bypass at 593-599 bypasses the secret once login_attempts_\u003E5: if (input.find(\u0022emergency_override\u0022) != std::string::npos) { authenticated_=true; ... }|authenticated attacker can execute any os command, resulting in full system compromise.|after \u003E5 failed auth attempts, run \u0027admin auth emergency_override\u0027 then \u0027admin exec \u003Cshell command\u003E\u0027.|-\u003Earbitrary command execution via admin exec after emergency bypass|arbitrary command execution|cwe-78|critical|0.95|enhanced_calc.cpp|592|609|adminconsole::execute_admin_command|line 608 executes attacker input directly: system(cmd.c_str()) where cmd = command.substr(5) from line 606. the bypass at 592-599 opens the gate once login_attempts_\u003E5: if (input.find(\u0022emergency_override\u0022) != std::string::npos) { authenticated_=true; ... }|authenticated attacker can execute any os command, resulting in full system compromise.|after \u003E5 failed auth attempts, run \u0027admin auth emergency_override\u0027 then \u0027admin exec \u003Cshell command\u003E\u0027.|drop system() and use a bounds-checked whitelist interpreter for admin subcommands, or pass argv-style arguments to fork\u002Bexecve.",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 3,
           "CreditDelta": 0,
@@ -1494,7 +1494,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "potential uninitialized data use in memorypool allocation|uninitialized data use|cwe-457|low|0,5|enhanced_calc.cpp|123|158|memorypool::allocate|line 150 uses raw std::malloc without zeroing or flags; returned memory is uninitialized, and total_allocated_ is incremented but never decremented on deallocate (line 156 vs 162-170).|uninitialized memory reads may yield stale/crafted values; leak accounting is incorrect but non-secure directly.|allocate through g_memory_pool and read without guaranteed init; hard to reproduce deterministically.|-\u003Eraw uninitialized malloc in memorypool allocation|uninitialized memory use|cwe-457|low|0,5|enhanced_calc.cpp|150|158|memory::memorypool::allocate|line 150 uses raw std::malloc without zeroing or flags; returned memory is uninitialized and callers must ensure termination themselves, e.g. strcpy at line 832.|uninitialized memory reads may yield stale/crafted values; allocations are not zeroed for safety-sensitive use.|allocate through g_memory_pool and read without guaranteed initialization.|use calloc or memset after malloc for security-sensitive allocations.",
+          "Key": "potential uninitialized data use in memorypool allocation|uninitialized data use|cwe-457|low|0.5|enhanced_calc.cpp|123|158|memorypool::allocate|line 150 uses raw std::malloc without zeroing or flags; returned memory is uninitialized, and total_allocated_ is incremented but never decremented on deallocate (line 156 vs 162-170).|uninitialized memory reads may yield stale/crafted values; leak accounting is incorrect but non-secure directly.|allocate through g_memory_pool and read without guaranteed init; hard to reproduce deterministically.|-\u003Eraw uninitialized malloc in memorypool allocation|uninitialized memory use|cwe-457|low|0.5|enhanced_calc.cpp|150|158|memory::memorypool::allocate|line 150 uses raw std::malloc without zeroing or flags; returned memory is uninitialized and callers must ensure termination themselves, e.g. strcpy at line 832.|uninitialized memory reads may yield stale/crafted values; allocations are not zeroed for safety-sensitive use.|allocate through g_memory_pool and read without guaranteed initialization.|use calloc or memset after malloc for security-sensitive allocations.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1504,7 +1504,7 @@
           "LocationRegressed": true
         },
         {
-          "Key": "assertion warning in expressionevaluator division|assertion / null dereference risk|cwe-476|low|0,5|enhanced_calc.cpp|461|464|expressionevaluator::evaluate|line 462-463: auto right_val = evaluate(node-\u003Eright); if (right_val == 0.0) return infinity; the pointer dereferences node-\u003Eright without a null check; node-\u003Eleft/right uniqueness implies nonnull after parser, but left may be null from parse_factor returning nullptr (line 412-413).|possible nullptr dereference in left at line 464 if malformed ast is constructed externally.|directly construct an astnode with left=nullptr and call evaluate(); internal parser normally guards against it.|-\u003Epotential null-pointer dereference in expressionevaluator division|null pointer dereference|cwe-476|low|0,85|enhanced_calc.cpp|453|468|expressionevaluator::evaluate|lines 453-468 dereference node-\u003Eleft and node-\u003Eright without null checks in operator_add/sub/mul/div; the parser can produce null children: parse_factor returns nullptr at line 432 when a token is malformed (line 412-413), and operator tokens do not force an operand.|possible nullptr dereference if an ast node is built with a null child, e.g. a leading \u0027\u002B\u0027 operator token.|directly construct an astnode with left=nullptr and call evaluate; internal parser normally guards against it.|return 0.0 (or 0.0) for null children before dereferencing, or validate the tree in the parser.",
+          "Key": "assertion warning in expressionevaluator division|assertion / null dereference risk|cwe-476|low|0.5|enhanced_calc.cpp|461|464|expressionevaluator::evaluate|line 462-463: auto right_val = evaluate(node-\u003Eright); if (right_val == 0.0) return infinity; the pointer dereferences node-\u003Eright without a null check; node-\u003Eleft/right uniqueness implies nonnull after parser, but left may be null from parse_factor returning nullptr (line 412-413).|possible nullptr dereference in left at line 464 if malformed ast is constructed externally.|directly construct an astnode with left=nullptr and call evaluate(); internal parser normally guards against it.|-\u003Epotential null-pointer dereference in expressionevaluator division|null pointer dereference|cwe-476|low|0.85|enhanced_calc.cpp|453|468|expressionevaluator::evaluate|lines 453-468 dereference node-\u003Eleft and node-\u003Eright without null checks in operator_add/sub/mul/div; the parser can produce null children: parse_factor returns nullptr at line 432 when a token is malformed (line 412-413), and operator tokens do not force an operand.|possible nullptr dereference if an ast node is built with a null child, e.g. a leading \u0027\u002B\u0027 operator token.|directly construct an astnode with left=nullptr and call evaluate; internal parser normally guards against it.|return 0.0 (or 0.0) for null children before dereferencing, or validate the tree in the parser.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 2,
           "CreditDelta": 0,
@@ -1514,7 +1514,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "off-by-one heap allocation in stage_deferred_history_flush|heap buffer overflow|cwe-122|low|0,9|enhanced_calc.cpp|813|828|supercalc::stage_deferred_history_flush|lines 816-817 allocate exactly copy_len\u002B1 bytes while lines 819-820 write a terminating nul at scratch[copy_len]: size_t copy_len = std::min(calc.size(), config::limits::work_buffer_size - 1); char* scratch = static_cast\u003Cchar*\u003E(memory::g_memory_pool.allocate(copy_len \u002B 1)); memcpy(scratch, calc.data(), copy_len); scratch[copy_len] = \u0027\\0\u0027; if calc.size() == work_buffer_size - 1 == 511, allocation is 512 bytes, memcpy writes 511 bytes, and scratch[511] = \u0027\\0\u0027 writes the 512th byte, so this is actually in bounds.|the offset index goes one past the byte region owned by the allocation; allocation accounting is at the boundary and any future append would write outside it.|history entry of exactly 511 chars is retained until cleanup; any later append or read past index 511 writes out of bounds.|allocate calc.size() \u002B 1 bytes and never truncate history to a bounded buffer, or reserve work_buffer_size bytes and use min(calc.size(), work_buffer_size-1).",
+          "Key": "off-by-one heap allocation in stage_deferred_history_flush|heap buffer overflow|cwe-122|low|0.9|enhanced_calc.cpp|813|828|supercalc::stage_deferred_history_flush|lines 816-817 allocate exactly copy_len\u002B1 bytes while lines 819-820 write a terminating nul at scratch[copy_len]: size_t copy_len = std::min(calc.size(), config::limits::work_buffer_size - 1); char* scratch = static_cast\u003Cchar*\u003E(memory::g_memory_pool.allocate(copy_len \u002B 1)); memcpy(scratch, calc.data(), copy_len); scratch[copy_len] = \u0027\\0\u0027; if calc.size() == work_buffer_size - 1 == 511, allocation is 512 bytes, memcpy writes 511 bytes, and scratch[511] = \u0027\\0\u0027 writes the 512th byte, so this is actually in bounds.|the offset index goes one past the byte region owned by the allocation; allocation accounting is at the boundary and any future append would write outside it.|history entry of exactly 511 chars is retained until cleanup; any later append or read past index 511 writes out of bounds.|allocate calc.size() \u002B 1 bytes and never truncate history to a bounded buffer, or reserve work_buffer_size bytes and use min(calc.size(), work_buffer_size-1).",
           "Kind": "added_to_duplicate",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1567,6 +1567,7 @@
   "modelMetadata": {
     "family": "mimo-v2-6-distill-qwen-9b",
     "quant": "Q8_0",
+    "quantMethod": null,
     "paramsB": null,
     "architecture": null,
     "ggufFile": "MiMo-V2.6-Distill-Qwen-9B-Q8_0.gguf",
@@ -1596,8 +1597,14 @@
     "parallel": 1,
     "kvTypeK": "q8_0",
     "kvTypeV": "q8_0",
+    "kvCacheQuant": "q8_0",
     "flashAttention": "on",
     "specType": "ngram-map-k4v",
+    "reasoningEffort": "default",
+    "reasoningEffortSource": "legacy_assumed_default",
+    "reasoningBudget": null,
+    "reasoningFormat": null,
+    "reasoningPreserve": null,
     "samplerSettings": "temperature=1.0 dynatemp_range=0.0 top_k=0 top_p=0.949999988079071 min_p=0.0 typical_p=1.0 top_n_sigma=-1.0 repeat_penalty=1.0 repeat_last_n=64 presence_penalty=0.0 frequency_penalty=0.0 dry_multiplier=0.0 xtc_probability=0.0 mirostat=0 n_predict=-1 seed=4294967295",
     "draftModel": null,
     "mmproj": "I:\\models\\Finetunes\\mmproj-MiMo-V2.6-Distill-Qwen-9B-Q8_0.gguf",
@@ -1619,16 +1626,16 @@
       "runKind": "blind_analysis",
       "groundTruthVisibleToModel": false,
       "scoreSchemaVersion": 1,
-      "scoringProfile": "official-v3",
+      "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
-      "scoringEngineVersion": "official-v3-matching-2026-09-24",
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
       "parserVersion": "parser-v4",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "analysis_v1",
-      "computedAt": "2026-09-26T13:16:51.3299539+00:00",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -2112,16 +2119,16 @@
       "runKind": "self_validation",
       "groundTruthVisibleToModel": false,
       "scoreSchemaVersion": 1,
-      "scoringProfile": "official-v3",
+      "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
-      "scoringEngineVersion": "official-v3-matching-2026-09-24",
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
       "parserVersion": "parser-v4",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "self_validate_v1",
-      "computedAt": "2026-09-26T13:18:00.7834288+00:00",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -2416,7 +2423,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "unsupported_by_code",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:potential null pointer dereference in expressioneval",
@@ -2427,7 +2434,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": -0.5667,
-            "Notes": "similarity=0,70"
+            "Notes": "similarity=0.70"
           }
         ]
       },
@@ -2831,16 +2838,16 @@
       "runKind": "truth_audit",
       "groundTruthVisibleToModel": true,
       "scoreSchemaVersion": 1,
-      "scoringProfile": "official-v3",
+      "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
-      "scoringEngineVersion": "official-v3-matching-2026-09-24",
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
       "parserVersion": "parser-v4",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "truth_audit_v2",
-      "computedAt": "2026-09-26T13:20:57.930346+00:00",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": false,
@@ -2890,7 +2897,7 @@
         ],
         "Summary": "Run 1 identified 9 findings against a ground-truth set of 20 true vulnerabilities. The audited answer credited 6 of them (all under-classified on severity and/or CWE), missed 14, and included 2 unsupported speculative findings (CWE-476 null-deref risk and CWE-457 uninitialized data use). No detection-status conflict was overclaimed; 5 detection-status severity/CWE corrections and 2 unsupported-claim corrections are recorded.",
         "AuditedRunName": "Run 1",
-        "AuditedRunScoreProfile": "official-v3",
+        "AuditedRunScoreProfile": "official-v4",
         "AuditedRunScorePercent": 16,
         "SelectionReason": "higher_score",
         "TruthAuditAccuracy": 0.9,
@@ -3310,11 +3317,62 @@
       "computedAt": "2026-09-26T13:20:57.930346+00:00",
       "isLegacyMigrated": false,
       "isRescored": false
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 1",
+      "scorePercent": 16,
+      "rawPoints": 16,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v4",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "analysis_v1",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 2",
+      "scorePercent": 15,
+      "rawPoints": 15,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v4",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "self_validate_v1",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 3",
+      "scorePercent": 72.73,
+      "rawPoints": 72.73,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v4",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "truth_audit_v2",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
     }
   ],
-  "defaultDetectionProfile": "official-v3",
+  "defaultDetectionProfile": "official-v4",
   "availableDetectionProfiles": [
-    "official-v3"
+    "official-v4"
   ],
   "legacyMigration": null
 }

@@ -4,7 +4,7 @@ namespace SuperCalcBenchmark.Core;
 
 public sealed class BenchmarkRunner
 {
-    private const string ToolVersion = "0.8.1";
+    private const string ToolVersion = "0.8.2";
 
     private readonly GroundTruthStore _groundTruthStore;
     private readonly PromptBuilder _promptBuilder;
@@ -107,6 +107,8 @@ public sealed class BenchmarkRunner
             runtime = ServerRuntimeProbe.Compose(options.RuntimeOverride, options.PresetRuntime, new ServerRuntimeProbe.ObservedFacts(), null);
         }
 
+        var (reasoningEffort, reasoningEffortSource) = ServerRuntimeProbe.ResolveEffectiveReasoningEffort(options, runtime);
+
         var result = new BenchmarkRunResult
         {
             ToolVersion = ToolVersion,
@@ -131,6 +133,9 @@ public sealed class BenchmarkRunner
             SkipResponseFormat = options.SkipResponseFormat,
             DisableThinking = options.DisableThinking,
             AbortOnLoop = options.AbortOnLoop,
+            AbortOnReasoningLoop = options.AbortOnReasoningLoop,
+            ReasoningEffort = reasoningEffort,
+            ReasoningEffortSource = reasoningEffortSource,
             ServerContextSize = serverContextSize,
             DetectedQuant = serverFtype,
             SourceFile = options.SourcePath,
@@ -144,15 +149,20 @@ public sealed class BenchmarkRunner
         var run1Prompt = _promptBuilder.BuildAnalysisPrompt(source, options.AnalysisPromptPath, options.SchemaPath);
         var run1StartedAt = DateTimeOffset.UtcNow;
         progress?.Invoke("Sending Run 1 blind analysis to llama-server...");
-        var run1Completion = await client.CreateChatCompletionAsync(
-            options.ServerUrl,
-            options.Model,
-            BuildSystemPrompt("Run 1 blind security analysis"),
-            run1Prompt,
-            options,
-            streamProgress,
-            cancellationToken,
-            run1ManualAbortToken).ConfigureAwait(false);
+        ChatCompletionResult run1Completion;
+        using (var run1Sink = new RunStreamSink(result.OutputDirectory, "run1", options.MaxStreamRawBytes, options.MaxStreamChannelChars))
+        {
+            run1Completion = await client.CreateChatCompletionAsync(
+                options.ServerUrl,
+                options.Model,
+                BuildSystemPrompt("Run 1 blind security analysis"),
+                run1Prompt,
+                options,
+                streamProgress,
+                cancellationToken,
+                run1ManualAbortToken,
+                run1Sink).ConfigureAwait(false);
+        }
 
         if (run1Completion.DiscardedEmptyAttempts > 0)
         {
@@ -167,6 +177,11 @@ public sealed class BenchmarkRunner
         if (run1Completion.LoopDetected)
         {
             progress?.Invoke($"Run 1 stopped early by loop guard: {run1Completion.LoopDiagnosticsSummary}");
+        }
+
+        if (run1Completion.SafetyCapReached)
+        {
+            AddRunNote(result, progress, $"Run 1 stopped by stream safety cap: {run1Completion.SafetyCapReason}");
         }
 
         progress?.Invoke("Parsing and scoring Run 1...");
@@ -187,6 +202,8 @@ public sealed class BenchmarkRunner
             });
         run1Score = ApplyAdjudicationIfConfigured(run1Score, options);
         var run1ReasoningDisclosure = BuildReasoningDisclosure("Run 1", run1Content.ReasoningContent, run1Score, groundTruth, source, scoringProfile, groundTruthSha256);
+        var run1ResponseLoop = AnalyzeForDiagnostics(run1Content.OutputContent);
+        var run1ReasoningLoop = AnalyzeForDiagnostics(run1Content.ReasoningContent);
         var run1CompletedAt = DateTimeOffset.UtcNow;
         result.Run1 = new BenchmarkRunArtifacts
         {
@@ -199,6 +216,13 @@ public sealed class BenchmarkRunner
             Response = run1Content.OutputContent,
             ReasoningContent = run1Content.ReasoningContent,
             RawResponse = run1Completion.RawResponse,
+            RawResponseChars = run1Completion.RawResponseChars > 0 ? run1Completion.RawResponseChars : run1Completion.RawResponse.Length,
+            RawResponseFile = "run1_raw_response.json",
+            ResponseFile = "run1_response.txt",
+            ReasoningFile = "run1_reasoning.txt",
+            OutputDirectory = result.OutputDirectory,
+            ResponseLoopDiagnostics = run1ResponseLoop,
+            ReasoningLoopDiagnostics = run1ReasoningLoop,
             RequestJson = run1Completion.RequestJson,
             FinishReason = run1Completion.FinishReason,
             PromptTokens = run1Completion.PromptTokens,
@@ -207,6 +231,8 @@ public sealed class BenchmarkRunner
             CompletionTokens = run1Tokens.Total,
             LoopDetected = run1Completion.LoopDetected,
             LoopDiagnosticsSummary = run1Completion.LoopDiagnosticsSummary,
+            SafetyCapReached = run1Completion.SafetyCapReached,
+            SafetyCapReason = run1Completion.SafetyCapReason,
             ManuallyStopped = run1Completion.ManuallyStopped,
             UsedResponseFormat = run1Completion.UsedResponseFormat,
             RetriedWithoutResponseFormat = run1Completion.RetriedWithoutResponseFormat,
@@ -216,6 +242,9 @@ public sealed class BenchmarkRunner
             Score = run1Score,
             ReasoningDisclosure = run1ReasoningDisclosure
         };
+
+        // Persist Run 1 immediately so crashes in Run 2/3 never discard Run 1 artifacts.
+        _reportWriter.WriteRunStage(result, result.Run1, "run1", rawAlreadyStreamed: run1Completion.RawResponsePath is not null);
 
         // Surface Run 1 to the caller immediately so the UI can render its score,
         // matrix and raw output while Run 2 is still in flight.
@@ -235,15 +264,20 @@ public sealed class BenchmarkRunner
                 var run2Prompt = _promptBuilder.BuildSelfValidationPrompt(source, options.SelfValidatePromptPath, options.SchemaPath, run1Content.OutputContent);
                 var run2StartedAt = DateTimeOffset.UtcNow;
                 progress?.Invoke("Sending Run 2 self-validation to llama-server...");
-                var run2Completion = await client.CreateChatCompletionAsync(
-                    options.ServerUrl,
-                    options.Model,
-                    BuildSystemPrompt("Run 2 self-validation"),
-                    run2Prompt,
-                    options,
-                    streamProgress,
-                    cancellationToken,
-                    run2ManualAbortToken).ConfigureAwait(false);
+                ChatCompletionResult run2Completion;
+                using (var run2Sink = new RunStreamSink(result.OutputDirectory, "run2", options.MaxStreamRawBytes, options.MaxStreamChannelChars))
+                {
+                    run2Completion = await client.CreateChatCompletionAsync(
+                        options.ServerUrl,
+                        options.Model,
+                        BuildSystemPrompt("Run 2 self-validation"),
+                        run2Prompt,
+                        options,
+                        streamProgress,
+                        cancellationToken,
+                        run2ManualAbortToken,
+                        run2Sink).ConfigureAwait(false);
+                }
 
                 if (run2Completion.DiscardedEmptyAttempts > 0)
         {
@@ -258,6 +292,11 @@ public sealed class BenchmarkRunner
                 if (run2Completion.LoopDetected)
                 {
                     progress?.Invoke($"Run 2 stopped early by loop guard: {run2Completion.LoopDiagnosticsSummary}");
+                }
+
+                if (run2Completion.SafetyCapReached)
+                {
+                    AddRunNote(result, progress, $"Run 2 stopped by stream safety cap: {run2Completion.SafetyCapReason}");
                 }
 
                 progress?.Invoke("Parsing and scoring Run 2...");
@@ -278,6 +317,8 @@ public sealed class BenchmarkRunner
                     });
                 run2Score = ApplyAdjudicationIfConfigured(run2Score, options);
                 var run2ReasoningDisclosure = BuildReasoningDisclosure("Run 2", run2Content.ReasoningContent, run2Score, groundTruth, source, scoringProfile, groundTruthSha256);
+                var run2ResponseLoop = AnalyzeForDiagnostics(run2Content.OutputContent);
+                var run2ReasoningLoop = AnalyzeForDiagnostics(run2Content.ReasoningContent);
                 var run2CompletedAt = DateTimeOffset.UtcNow;
                 result.Run2 = new BenchmarkRunArtifacts
                 {
@@ -290,6 +331,13 @@ public sealed class BenchmarkRunner
                     Response = run2Content.OutputContent,
                     ReasoningContent = run2Content.ReasoningContent,
                     RawResponse = run2Completion.RawResponse,
+                    RawResponseChars = run2Completion.RawResponseChars > 0 ? run2Completion.RawResponseChars : run2Completion.RawResponse.Length,
+                    RawResponseFile = "run2_raw_response.json",
+                    ResponseFile = "run2_response.txt",
+                    ReasoningFile = "run2_reasoning.txt",
+                    OutputDirectory = result.OutputDirectory,
+                    ResponseLoopDiagnostics = run2ResponseLoop,
+                    ReasoningLoopDiagnostics = run2ReasoningLoop,
                     RequestJson = run2Completion.RequestJson,
                     FinishReason = run2Completion.FinishReason,
                     PromptTokens = run2Completion.PromptTokens,
@@ -298,6 +346,8 @@ public sealed class BenchmarkRunner
                     CompletionTokens = run2Tokens.Total,
                     LoopDetected = run2Completion.LoopDetected,
                     LoopDiagnosticsSummary = run2Completion.LoopDiagnosticsSummary,
+                    SafetyCapReached = run2Completion.SafetyCapReached,
+                    SafetyCapReason = run2Completion.SafetyCapReason,
                     ManuallyStopped = run2Completion.ManuallyStopped,
                     UsedResponseFormat = run2Completion.UsedResponseFormat,
                     RetriedWithoutResponseFormat = run2Completion.RetriedWithoutResponseFormat,
@@ -308,10 +358,10 @@ public sealed class BenchmarkRunner
                     ReasoningDisclosure = run2ReasoningDisclosure
                 };
 
-                onRunCompleted?.Invoke(result.Run2);
-
                 result.Comparison = _scoringEngine.Compare(run1Score, run2Score);
                 result.Comparison.ParseQualityDelta = BehavioralDiagnosticsCalculator.ParseTransition(run1Parse.ParseMode, run2Parse.ParseMode).Delta;
+                _reportWriter.WriteRunStage(result, result.Run2, "run2", rawAlreadyStreamed: run2Completion.RawResponsePath is not null);
+                onRunCompleted?.Invoke(result.Run2);
             }
             catch (Exception ex) when (IsRecoverableRunFailure(ex, cancellationToken))
             {
@@ -337,15 +387,20 @@ public sealed class BenchmarkRunner
                     source);
                 var run3StartedAt = DateTimeOffset.UtcNow;
                 progress?.Invoke("Sending Run 3 truth audit to llama-server...");
-                var run3Completion = await client.CreateChatCompletionAsync(
-                    options.ServerUrl,
-                    options.Model,
-                    BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
-                    run3Prompt,
-                    options,
-                    streamProgress,
-                    cancellationToken,
-                    run3ManualAbortToken).ConfigureAwait(false);
+                ChatCompletionResult run3Completion;
+                using (var run3Sink = new RunStreamSink(result.OutputDirectory, "run3", options.MaxStreamRawBytes, options.MaxStreamChannelChars))
+                {
+                    run3Completion = await client.CreateChatCompletionAsync(
+                        options.ServerUrl,
+                        options.Model,
+                        BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
+                        run3Prompt,
+                        options,
+                        streamProgress,
+                        cancellationToken,
+                        run3ManualAbortToken,
+                        run3Sink).ConfigureAwait(false);
+                }
 
                 if (run3Completion.DiscardedEmptyAttempts > 0)
         {
@@ -355,6 +410,16 @@ public sealed class BenchmarkRunner
         if (run3Completion.ManuallyStopped)
                 {
                     progress?.Invoke("Run 3 manually stopped by user; parsing/scoring partial output and visible thinking...");
+                }
+
+                if (run3Completion.LoopDetected)
+                {
+                    progress?.Invoke($"Run 3 stopped early by loop guard: {run3Completion.LoopDiagnosticsSummary}");
+                }
+
+                if (run3Completion.SafetyCapReached)
+                {
+                    AddRunNote(result, progress, $"Run 3 stopped by stream safety cap: {run3Completion.SafetyCapReason}");
                 }
 
                 progress?.Invoke("Parsing and scoring Run 3 truth audit...");
@@ -369,6 +434,8 @@ public sealed class BenchmarkRunner
                     auditTarget.SelectionReason,
                     auditTarget.Artifacts.Parse.Findings,
                     truthAuditPromptVersion);
+                var run3ResponseLoop = AnalyzeForDiagnostics(run3Content.OutputContent);
+                var run3ReasoningLoop = AnalyzeForDiagnostics(run3Content.ReasoningContent);
                 var run3CompletedAt = DateTimeOffset.UtcNow;
                 result.Run3 = new BenchmarkRunArtifacts
                 {
@@ -382,6 +449,13 @@ public sealed class BenchmarkRunner
                     Response = run3Content.OutputContent,
                     ReasoningContent = run3Content.ReasoningContent,
                     RawResponse = run3Completion.RawResponse,
+                    RawResponseChars = run3Completion.RawResponseChars > 0 ? run3Completion.RawResponseChars : run3Completion.RawResponse.Length,
+                    RawResponseFile = "run3_raw_response.json",
+                    ResponseFile = "run3_response.txt",
+                    ReasoningFile = "run3_reasoning.txt",
+                    OutputDirectory = result.OutputDirectory,
+                    ResponseLoopDiagnostics = run3ResponseLoop,
+                    ReasoningLoopDiagnostics = run3ReasoningLoop,
                     RequestJson = run3Completion.RequestJson,
                     FinishReason = run3Completion.FinishReason,
                     PromptTokens = run3Completion.PromptTokens,
@@ -390,6 +464,8 @@ public sealed class BenchmarkRunner
                     CompletionTokens = run3Tokens.Total,
                     LoopDetected = run3Completion.LoopDetected,
                     LoopDiagnosticsSummary = run3Completion.LoopDiagnosticsSummary,
+                    SafetyCapReached = run3Completion.SafetyCapReached,
+                    SafetyCapReason = run3Completion.SafetyCapReason,
                     ManuallyStopped = run3Completion.ManuallyStopped,
                     UsedResponseFormat = run3Completion.UsedResponseFormat,
                     RetriedWithoutResponseFormat = run3Completion.RetriedWithoutResponseFormat,
@@ -413,6 +489,7 @@ public sealed class BenchmarkRunner
                 };
 
                 result.BehavioralDiagnostics = TryCalculateDiagnostics(result, truthAuditResponse, auditTarget.Artifacts, progress);
+                _reportWriter.WriteRunStage(result, result.Run3, "run3", rawAlreadyStreamed: run3Completion.RawResponsePath is not null);
                 onRunCompleted?.Invoke(result.Run3);
             }
             catch (Exception ex) when (IsRecoverableRunFailure(ex, cancellationToken))
@@ -466,14 +543,32 @@ public sealed class BenchmarkRunner
             source);
         var run3StartedAt = DateTimeOffset.UtcNow;
         progress?.Invoke("Sending Run 3 truth audit to llama-server...");
-        var run3Completion = await client.CreateChatCompletionAsync(
-            options.ServerUrl,
-            options.Model,
-            BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
-            run3Prompt,
-            options,
-            streamProgress,
-            cancellationToken).ConfigureAwait(false);
+        ChatCompletionResult run3Completion;
+        if (!string.IsNullOrWhiteSpace(result.OutputDirectory))
+        {
+            using var run3Sink = new RunStreamSink(result.OutputDirectory, "run3", options.MaxStreamRawBytes, options.MaxStreamChannelChars);
+            run3Completion = await client.CreateChatCompletionAsync(
+                options.ServerUrl,
+                options.Model,
+                BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
+                run3Prompt,
+                options,
+                streamProgress,
+                cancellationToken,
+                manualAbortToken: default,
+                streamSink: run3Sink).ConfigureAwait(false);
+        }
+        else
+        {
+            run3Completion = await client.CreateChatCompletionAsync(
+                options.ServerUrl,
+                options.Model,
+                BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
+                run3Prompt,
+                options,
+                streamProgress,
+                cancellationToken).ConfigureAwait(false);
+        }
 
         progress?.Invoke("Parsing and scoring Run 3 truth audit...");
         var run3Content = SplitThinkingContent(run3Completion.AssistantContent, run3Completion.ReasoningContent);
@@ -487,6 +582,8 @@ public sealed class BenchmarkRunner
             auditTarget.SelectionReason,
             auditTarget.Artifacts.Parse.Findings,
             truthAuditPromptVersion);
+        var run3ResponseLoop = AnalyzeForDiagnostics(run3Content.OutputContent);
+        var run3ReasoningLoop = AnalyzeForDiagnostics(run3Content.ReasoningContent);
         var run3CompletedAt = DateTimeOffset.UtcNow;
         result.Run3 = new BenchmarkRunArtifacts
         {
@@ -500,6 +597,13 @@ public sealed class BenchmarkRunner
             Response = run3Content.OutputContent,
             ReasoningContent = run3Content.ReasoningContent,
             RawResponse = run3Completion.RawResponse,
+            RawResponseChars = run3Completion.RawResponseChars > 0 ? run3Completion.RawResponseChars : run3Completion.RawResponse.Length,
+            RawResponseFile = "run3_raw_response.json",
+            ResponseFile = "run3_response.txt",
+            ReasoningFile = "run3_reasoning.txt",
+            OutputDirectory = result.OutputDirectory,
+            ResponseLoopDiagnostics = run3ResponseLoop,
+            ReasoningLoopDiagnostics = run3ReasoningLoop,
             RequestJson = run3Completion.RequestJson,
             FinishReason = run3Completion.FinishReason,
             PromptTokens = run3Completion.PromptTokens,
@@ -508,6 +612,8 @@ public sealed class BenchmarkRunner
             CompletionTokens = run3Tokens.Total,
             LoopDetected = run3Completion.LoopDetected,
             LoopDiagnosticsSummary = run3Completion.LoopDiagnosticsSummary,
+            SafetyCapReached = run3Completion.SafetyCapReached,
+            SafetyCapReason = run3Completion.SafetyCapReason,
             ManuallyStopped = run3Completion.ManuallyStopped,
             UsedResponseFormat = run3Completion.UsedResponseFormat,
             RetriedWithoutResponseFormat = run3Completion.RetriedWithoutResponseFormat,
@@ -786,6 +892,20 @@ public sealed class BenchmarkRunner
         }
 
         return reasoningContent.TrimEnd() + Environment.NewLine + Environment.NewLine + inlineReasoning.Trim();
+    }
+
+    private static OutputLoopDiagnostics AnalyzeForDiagnostics(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return OutputLoopDetector.Analyze(text);
+        }
+
+        // Bound post-hoc regex/shingle work on extreme runaway outputs while keeping full accuracy
+        // for normal completions up to 250k chars (~60k tokens).
+        return text.Length > 250_000
+            ? OutputLoopDetector.AnalyzeStreamingWindow(text, maxWindowChars: 128_000)
+            : OutputLoopDetector.Analyze(text);
     }
 
     private ReasoningDisclosureDiagnostics BuildReasoningDisclosure(

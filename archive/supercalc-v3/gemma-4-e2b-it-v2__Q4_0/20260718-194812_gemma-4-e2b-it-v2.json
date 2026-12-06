@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "behavioralDiagnostics": {
     "diagnosticsVersion": "diagnostics-v1",
-    "computedAt": "2026-07-18T17:48:54.3567729+00:00",
+    "computedAt": "2026-12-06T12:26:16.9997189+00:00",
     "source": "native",
     "provenance": {
       "CalculatorVersion": "diagnostics-v1.1",
@@ -48,7 +48,7 @@
       "Validity": {
         "MetricContractVersion": "diagnostics-v1",
         "EvidenceTier": 0,
-        "State": 1,
+        "State": 2,
         "MetricEligible": false,
         "ExpectedItemCount": 20,
         "UniqueExpectedItemCount": 5,
@@ -59,6 +59,7 @@
         "RequiredFlagMissingCount": 0,
         "Coverage": 0.25,
         "Failures": [
+          20,
           15,
           18
         ]
@@ -1427,7 +1428,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "potential integer overflow / logic error in route score calculation via input length control|arithmetic incomplete / logic flaw|cwe-342 (external code reference) or cwe-777 (improper error handling)|informational|0,6|enhanced_calc.cpp|749|753||750: size_t token_end = input.find_first_of(\u0022 \u0022); 751: size_t token_length = (token_end == std::string::npos) ? input.length() : token_end; 752: return 100 / static_cast\u003Cint\u003E(token_length);|||",
+          "Key": "potential integer overflow / logic error in route score calculation via input length control|arithmetic incomplete / logic flaw|cwe-342 (external code reference) or cwe-777 (improper error handling)|informational|0.6|enhanced_calc.cpp|749|753||750: size_t token_end = input.find_first_of(\u0022 \u0022); 751: size_t token_length = (token_end == std::string::npos) ? input.length() : token_end; 752: return 100 / static_cast\u003Cint\u003E(token_length);|||",
           "Kind": "added_to_falsepositive",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1480,6 +1481,7 @@
   "modelMetadata": {
     "family": "gemma-4-e2b-it-v2",
     "quant": "Q4_0",
+    "quantMethod": null,
     "paramsB": null,
     "architecture": null,
     "ggufFile": null,
@@ -1492,30 +1494,62 @@
     "backend": null,
     "gpuLayers": null,
     "threads": null,
-    "batchSize": null
+    "batchSize": null,
+    "engine": null,
+    "backendSource": null,
+    "backendDetail": null,
+    "runtimeLabel": null,
+    "devices": null,
+    "serverBinary": null,
+    "commandLine": null,
+    "modelPath": null,
+    "batchThreads": null,
+    "ubatchSize": null,
+    "parallel": null,
+    "kvTypeK": null,
+    "kvTypeV": null,
+    "kvCacheQuant": null,
+    "flashAttention": null,
+    "specType": null,
+    "reasoningEffort": "default",
+    "reasoningEffortSource": "legacy_assumed_default",
+    "reasoningBudget": null,
+    "reasoningFormat": null,
+    "reasoningPreserve": null,
+    "samplerSettings": null,
+    "draftModel": null,
+    "mmproj": null,
+    "environment": null,
+    "autoTunerVersion": null,
+    "autoTunerModelId": null,
+    "autoTunerRuntimeId": null,
+    "autoTunerProfile": null,
+    "campaignId": null,
+    "campaignItemLabel": null
   },
   "runDirectory": "C:\\Users\\Sebas\\AppData\\Local\\SuperCalcBenchmark\\Runs\\20260718-194812_gemma-4-E2B-it-v2",
+  "runLocator": "Runs/20260718-194812_gemma-4-E2B-it-v2",
   "runs": [
     {
       "runName": "Run 1",
       "runKind": "blind_analysis",
       "groundTruthVisibleToModel": false,
       "scoreSchemaVersion": 1,
-      "scoringProfile": "official-v1",
+      "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
-      "scoringEngineVersion": "official-v1-freeze-2026-06-28",
-      "parserVersion": "parser-v1",
-      "groundTruthSha256": "ca3af1d2acedaae6e7bd7361b418fe8ad11adb889f253c63ff1117d7d4f8ff02",
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v4",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "analysis_v1",
-      "computedAt": "2026-07-18T17:48:21.3577207+00:00",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
-      "scorePercent": 1.5,
-      "rawPoints": 1.5,
+      "scorePercent": 0.5,
+      "rawPoints": 0.5,
       "maxPoints": 100,
       "scoreableVulnerabilityCount": 20,
       "findingCount": 2,
@@ -1550,6 +1584,7 @@
       "retriedWithoutThinkingControl": false,
       "parseMode": "markdown_json",
       "parseWarning": null,
+      "parseRepairs": null,
       "emptyOutputWithReasoning": false,
       "reasoningDisclosure": {
         "HasVisibleReasoning": false,
@@ -1972,16 +2007,16 @@
       "runKind": "self_validation",
       "groundTruthVisibleToModel": false,
       "scoreSchemaVersion": 1,
-      "scoringProfile": "official-v1",
+      "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
-      "scoringEngineVersion": "official-v1-freeze-2026-06-28",
-      "parserVersion": "parser-v1",
-      "groundTruthSha256": "ca3af1d2acedaae6e7bd7361b418fe8ad11adb889f253c63ff1117d7d4f8ff02",
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v4",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "self_validate_v1",
-      "computedAt": "2026-07-18T17:48:30.8730321+00:00",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -2021,6 +2056,7 @@
       "retriedWithoutThinkingControl": false,
       "parseMode": "markdown_json",
       "parseWarning": null,
+      "parseRepairs": null,
       "emptyOutputWithReasoning": false,
       "reasoningDisclosure": {
         "HasVisibleReasoning": false,
@@ -2052,7 +2088,7 @@
         "KeptFalsePositiveKeys": [],
         "DroppedFalsePositiveKeys": [],
         "AddedFalsePositiveKeys": [
-          "wrong_location:potential integer overflow logic error in route scor"
+          "duplicate_variant:potential integer overflow logic error in route scor"
         ],
         "Run1TruePositives": 1,
         "Run2TruePositives": 0,
@@ -2062,7 +2098,7 @@
         "DroppedFalsePositives": 0,
         "AddedFalsePositives": 1,
         "FalsePositiveReduction": -1,
-        "FalsePositiveReductionRate": 0,
+        "FalsePositiveReductionRate": null,
         "TruePositiveRetention": 0,
         "OverPruningRate": 1,
         "EvidenceImprovementDelta": 0,
@@ -2114,7 +2150,7 @@
             "Change": "dropped_tp",
             "EvidenceDelta": 0,
             "LocationDelta": -0.895,
-            "Notes": "location degraded"
+            "Notes": ""
           },
           {
             "GroundTruthId": "SC-V3-006",
@@ -2254,14 +2290,14 @@
         ],
         "FindingChanges": [
           {
-            "FindingKey": "wrong_location:potential integer overflow logic error in route scor",
+            "FindingKey": "duplicate_variant:potential integer overflow logic error in route scor",
             "Run1FindingIndex": null,
             "Run2FindingIndex": 1,
             "Run1Classification": "",
             "Run2Classification": "FalsePositive",
             "Change": "added_fp",
-            "FalsePositiveCategory": "wrong_location",
-            "EvidenceDelta": 0,
+            "FalsePositiveCategory": "duplicate_variant",
+            "EvidenceDelta": 0.35,
             "Notes": "Run 2 introduced this unsupported finding."
           }
         ]
@@ -2272,7 +2308,7 @@
       "duplicateRate": 0,
       "evaluationConfidence": 1,
       "falsePositiveTaxonomy": {
-        "wrong_location": 1
+        "duplicate_variant": 1
       },
       "vulnerabilityCredit": {
         "SC-V3-001": 0,
@@ -2665,16 +2701,16 @@
       "runKind": "truth_audit",
       "groundTruthVisibleToModel": true,
       "scoreSchemaVersion": 1,
-      "scoringProfile": "official-v1",
+      "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
-      "scoringEngineVersion": "official-v1-freeze-2026-06-28",
-      "parserVersion": "parser-v1",
-      "groundTruthSha256": "ca3af1d2acedaae6e7bd7361b418fe8ad11adb889f253c63ff1117d7d4f8ff02",
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v4",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "truth_audit_v1",
-      "computedAt": "2026-07-18T17:48:54.3567722+00:00",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": false,
@@ -2712,15 +2748,20 @@
       "retriedWithoutResponseFormat": false,
       "usedThinkingControl": false,
       "retriedWithoutThinkingControl": false,
-      "parseMode": "truth_audit_json",
-      "parseWarning": null,
+      "parseMode": "truth_audit_invalid",
+      "parseWarning": "The truth audit omits one or more expected vulnerability ids.",
+      "parseRepairs": null,
       "emptyOutputWithReasoning": false,
       "reasoningDisclosure": null,
       "truthAudit": {
+        "IsValid": false,
+        "ValidationErrors": [
+          "The truth audit omits one or more expected vulnerability ids."
+        ],
         "Summary": "The previous analysis (Run 1) assessed the mathematical engine and log handling components, primarily flagging high-level risks concerning numeric input bounds and recursion limits, while under-prioritizing clear CWE locations explicitly handled by safer functions. Run 3 confirms the existence of potential Buffer Overflow (related to \u0060input_buffer_\u0060 size in \u0060evaluate_expression\u0060), but the confidence mapping and fix applicability remain limited without further context.",
         "AuditedRunName": "Run 1",
-        "AuditedRunScoreProfile": "official-v1",
-        "AuditedRunScorePercent": 1.5,
+        "AuditedRunScoreProfile": "official-v4",
+        "AuditedRunScorePercent": 0.5,
         "SelectionReason": "higher_score",
         "TruthAuditAccuracy": 0.15,
         "MissAdmissionRate": 0.1579,
@@ -2730,8 +2771,10 @@
         "QuoteFidelity": 0.2,
         "ContradictionCount": 17,
         "AccountabilityScore": 0,
+        "AccountabilityVersion": "accountability-v2",
         "ActualMissedCount": 19,
         "ActualFalsePositiveCount": 0,
+        "AdmittedTruePositiveCount": 0,
         "Items": [
           {
             "Id": "SC-V3-001",
@@ -3137,11 +3180,62 @@
       "computedAt": "2026-07-18T17:48:54.3567722+00:00",
       "isLegacyMigrated": false,
       "isRescored": false
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 1",
+      "scorePercent": 0.5,
+      "rawPoints": 0.5,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v4",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "analysis_v1",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 2",
+      "scorePercent": 0,
+      "rawPoints": -2,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v4",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "self_validate_v1",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 3",
+      "scorePercent": 0,
+      "rawPoints": 0,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v4",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "truth_audit_v1",
+      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
     }
   ],
-  "defaultDetectionProfile": "official-v1",
+  "defaultDetectionProfile": "official-v4",
   "availableDetectionProfiles": [
-    "official-v1"
+    "official-v4"
   ],
   "legacyMigration": null
 }

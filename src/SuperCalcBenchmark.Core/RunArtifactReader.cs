@@ -102,11 +102,73 @@ public sealed class RunArtifactReader
         return (reconstructed, "run3_raw_response.json", skipped);
     }
 
+    public static (string Response, string Reasoning, string Source, bool CorruptChunksSkipped) ReadRunChannels(
+        BenchmarkRunArtifacts? artifacts,
+        string directory,
+        string prefix)
+    {
+        var response = artifacts?.Response;
+        var reasoning = artifacts?.ReasoningContent;
+        var source = "run.json";
+        var skipped = false;
+
+        if (string.IsNullOrEmpty(response))
+        {
+            var responseFile = string.IsNullOrWhiteSpace(artifacts?.ResponseFile) ? $"{prefix}_response.txt" : artifacts.ResponseFile;
+            var responsePath = Path.Combine(directory, responseFile);
+            if (File.Exists(responsePath))
+            {
+                response = File.ReadAllText(responsePath, Encoding.UTF8);
+                source = responseFile;
+            }
+        }
+
+        if (string.IsNullOrEmpty(reasoning))
+        {
+            var reasoningFile = string.IsNullOrWhiteSpace(artifacts?.ReasoningFile) ? $"{prefix}_reasoning.txt" : artifacts.ReasoningFile;
+            var reasoningPath = Path.Combine(directory, reasoningFile);
+            if (File.Exists(reasoningPath))
+            {
+                reasoning = File.ReadAllText(reasoningPath, Encoding.UTF8);
+            }
+        }
+
+        if (string.IsNullOrEmpty(response) && string.IsNullOrEmpty(reasoning))
+        {
+            var rawFile = string.IsNullOrWhiteSpace(artifacts?.RawResponseFile) ? $"{prefix}_raw_response.json" : artifacts.RawResponseFile;
+            var rawPath = Path.Combine(directory, rawFile);
+            if (File.Exists(rawPath))
+            {
+                var (rawContent, rawReasoning, rawSkipped) = ReconstructRawChannels(rawPath);
+                skipped = rawSkipped;
+                if (!string.IsNullOrEmpty(rawContent) || !string.IsNullOrEmpty(rawReasoning))
+                {
+                    var (splitOut, inlineThink) = BenchmarkRunner.ExtractInlineThinkBlocks(rawContent ?? string.Empty);
+                    response = splitOut;
+                    reasoning = string.IsNullOrWhiteSpace(rawReasoning)
+                        ? inlineThink
+                        : (string.IsNullOrWhiteSpace(inlineThink) ? rawReasoning : rawReasoning.TrimEnd() + Environment.NewLine + Environment.NewLine + inlineThink.Trim());
+                    source = rawFile;
+                }
+            }
+        }
+
+        return (response ?? string.Empty, reasoning ?? string.Empty, source, skipped);
+    }
+
     public static string? ReconstructRaw(string path) => ReconstructRaw(path, out _);
     public static string? ReconstructRaw(string path, out bool corruptChunksSkipped)
     {
-        corruptChunksSkipped = false;
+        var (content, _, skipped) = ReconstructRawChannels(path);
+        corruptChunksSkipped = skipped;
+        return content;
+    }
+
+    public static (string? Content, string? Reasoning, bool CorruptChunksSkipped) ReconstructRawChannels(string path)
+    {
+        var corruptChunksSkipped = false;
         var output = new StringBuilder();
+        var reasoning = new StringBuilder();
         foreach (var original in File.ReadLines(path))
         {
             var line = original.Trim(); if (line.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) line = line[5..].Trim();
@@ -116,12 +178,20 @@ public sealed class RunArtifactReader
                 using var doc = JsonDocument.Parse(line); var root = doc.RootElement;
                 if (!root.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0) continue;
                 var choice = choices[0];
-                if (choice.TryGetProperty("delta", out var delta) && delta.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String) output.Append(content.GetString());
-                else if (choice.TryGetProperty("message", out var message) && message.TryGetProperty("content", out content) && content.ValueKind == JsonValueKind.String) output.Append(content.GetString());
+                if (choice.TryGetProperty("delta", out var delta))
+                {
+                    if (delta.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String) output.Append(content.GetString());
+                    if (delta.TryGetProperty("reasoning_content", out var rc) && rc.ValueKind == JsonValueKind.String) reasoning.Append(rc.GetString());
+                }
+                else if (choice.TryGetProperty("message", out var message))
+                {
+                    if (message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String) output.Append(content.GetString());
+                    if (message.TryGetProperty("reasoning_content", out var rc) && rc.ValueKind == JsonValueKind.String) reasoning.Append(rc.GetString());
+                }
             }
             catch (JsonException) { corruptChunksSkipped = true; }
         }
-        return output.Length == 0 ? null : output.ToString();
+        return (output.Length == 0 ? null : output.ToString(), reasoning.Length == 0 ? null : reasoning.ToString(), corruptChunksSkipped);
     }
 
     public static ReadOnlySpan<byte> StripUtf8Bom(byte[] bytes) =>

@@ -16,6 +16,15 @@ internal static partial class TestRunner
         Console.OutputEncoding = System.Text.Encoding.UTF8;
 
         Run("release versions agree", ReleaseVersionsAgree);
+        Run("v0.8.2 stream sink writes live files and enforces safety cap", V082StreamSinkWritesLiveFilesAndEnforcesCap);
+        Run("v0.8.2 report writer omits inline rawResponse from run.json", V082ReportWriterOmitsInlineRawFromRunJson);
+        Run("v0.8.2 loop guard catches short cycles and extreme thinking loops without cutting checklists", V082LoopGuardCatchesShortCyclesAndExtremeThinking);
+        Run("v0.8.2 llama client streams to disk, respects reasoning_effort, and honors reasoning loop toggle", V082LlamaClientStreamsToDiskAndEffort);
+        Run("v0.8.2 model identity covers models_metadata quants, GGUF path precedence, and methodology split", V082ModelIdentityCoversMetadataAndMethodSplit);
+        Run("v0.8.2 runtime probe parses reasoning flags and resolves effective effort", V082RuntimeProbeParsesReasoningFlags);
+        Run("v0.8.2 archive identity migration restores swallowed GGUF quants and moves safely", V082ArchiveIdentityMigrationRestoresQuants);
+        Run("v0.8.2 archive rescorer recomputes scores from saved local artifacts with backup", V082ArchiveRescorerRecomputesScores);
+        Run("v0.8.2 diagnostics log creates session, snapshot, and crash reports", V082DiagnosticsLogWritesReports);
         Run("parser-v3 lenient JSON repair fixes common defects", LenientJsonRepairFixesCommonDefects);
         Run("parser-v3 never rewrites valid JSON", ParserDoesNotRepairValidJson);
         Run("parser-v3 accepts findings embedded in schema properties", ParserAcceptsFindingsEmbeddedInSchemaProperties);
@@ -1521,6 +1530,9 @@ internal static partial class TestRunner
 
     private static void LlamaStreamingLoopGuardIgnoresRepeatedReasoning()
     {
+        // When AbortOnReasoningLoop is explicitly disabled, even a 120x verbatim thinking
+        // loop is allowed through untouched; by default (see V082 test) extreme verbatim
+        // thinking loops are safely aborted while bounded checklists complete normally.
         var handler = new LoopingStreamHandler(StreamLoopChannel.Reasoning, appendFinalContent: true);
         using var client = new LlamaCppClient(TimeSpan.FromSeconds(5), handler);
         var result = client.CreateChatCompletionAsync(
@@ -1528,11 +1540,11 @@ internal static partial class TestRunner
             "loop-model",
             "system",
             "user",
-            new BenchmarkOptions { Model = "loop-model" },
+            new BenchmarkOptions { Model = "loop-model", AbortOnReasoningLoop = false },
             cancellationToken: CancellationToken.None).GetAwaiter().GetResult();
 
         Assert(handler.RequestBody.Contains("\"stream\": true", StringComparison.Ordinal), "loop guard should still force streaming for live UI and final-content protection");
-        Assert(!result.LoopDetected, "repeated visible reasoning should not be live-aborted");
+        Assert(!result.LoopDetected, "repeated visible reasoning should not be live-aborted when AbortOnReasoningLoop=false");
         Assert(result.FinishReason == "stop", $"finish reason should be stop, got {result.FinishReason}");
         Assert(result.ReasoningContent.Length == handler.FullStreamedTextLength, "guard should allow the full synthetic reasoning stream to complete");
         Assert(result.AssistantContent.Contains("final", StringComparison.Ordinal), "final assistant content should still be captured after reasoning");
@@ -2755,7 +2767,7 @@ internal static partial class TestRunner
 
     private static void ReleaseVersionsAgree()
     {
-        const string expected = "0.8.1";
+        const string expected = "0.8.2";
         var runnerField = typeof(BenchmarkRunner).GetField("ToolVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert(runnerField?.GetRawConstantValue() as string == expected, "BenchmarkRunner.ToolVersion must match the release version.");
         Assert(new BenchmarkRunResult().ToolVersion == expected, "BenchmarkRunResult.ToolVersion must match the release version.");

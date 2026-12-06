@@ -33,6 +33,8 @@ internal static class Program
                 "run" or "benchmark" => await RunBenchmarkAsync(parsed),
                 "archive-list" or "archive" => ArchiveList(parsed),
                 "migrate-archive-scores" => MigrateArchiveScores(parsed),
+                "migrate-archive-identities" => MigrateArchiveIdentities(parsed),
+                "rescore-archive" => RescoreArchive(parsed),
                 "backfill-archive-metrics" => BackfillArchiveMetrics(parsed),
                 "parse-audit" => ParseAudit(parsed),
                 "autotuner" => await AutoTunerCommandAsync(parsed),
@@ -299,6 +301,112 @@ internal static class Program
         }
 
         return 0;
+    }
+
+    private static int MigrateArchiveIdentities(ParsedArgs args)
+    {
+        var paths = BenchmarkPathResolver.Resolve();
+        var archiveDir = ResolveArchiveRoot(args, paths);
+        var write = args.Has("--write") && !args.Has("--dry-run");
+        var backfillRuntime = !args.Has("--no-runtime-metadata");
+        var backupDir = args.GetNullable("--backup");
+        if (write && string.IsNullOrWhiteSpace(backupDir))
+        {
+            backupDir = Path.Combine(archiveDir, "_migration-backup", "identities-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        }
+
+        var result = new ArchiveStore(archiveDir).MigrateIdentities(new ArchiveIdentityMigrationOptions
+        {
+            Write = write,
+            BackupDirectory = backupDir,
+            BackfillRuntimeMetadata = backfillRuntime
+        });
+
+        Console.WriteLine($"Archive:       {archiveDir}");
+        Console.WriteLine($"Mode:          {(write ? "write" : "dry-run")}");
+        Console.WriteLine($"Runtime meta:  {(backfillRuntime ? "backfill enabled" : "skipped")}");
+        if (!string.IsNullOrWhiteSpace(result.BackupDirectory))
+        {
+            Console.WriteLine($"Backup:        {result.BackupDirectory}");
+        }
+
+        Console.WriteLine($"Files scanned: {result.FilesScanned}");
+        Console.WriteLine($"Files changed: {result.FilesChanged}");
+        Console.WriteLine($"Files moved:   {result.FilesMoved}");
+        Console.WriteLine($"Files written: {result.FilesWritten}");
+
+        foreach (var file in result.Files.Where(f => f.Moved || !string.IsNullOrWhiteSpace(f.Warning)))
+        {
+            var marker = file.Warning is not null ? "WARN" : (file.Written ? "MOVE" : "DRY");
+            var methodNote = string.IsNullOrWhiteSpace(file.QuantMethod) ? string.Empty : $" [method={file.QuantMethod}]";
+            Console.WriteLine($"  [{marker}] {file.OldGroupKey} -> {file.NewGroupKey}{methodNote}{(file.Warning is null ? string.Empty : " warning=" + file.Warning)}");
+        }
+
+        if (!write && result.FilesChanged > 0)
+        {
+            Console.WriteLine("Dry-run only. Re-run with --write to normalize identities and move files (backup is created automatically).");
+        }
+
+        return result.HasWarnings ? 1 : 0;
+    }
+
+    private static int RescoreArchive(ParsedArgs args)
+    {
+        var paths = BenchmarkPathResolver.Resolve();
+        var archiveDir = ResolveArchiveRoot(args, paths);
+        var write = args.Has("--write") && !args.Has("--dry-run");
+        var backupDir = args.GetNullable("--backup");
+        if (write && string.IsNullOrWhiteSpace(backupDir))
+        {
+            backupDir = Path.Combine(archiveDir, "_migration-backup", "rescore-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+        }
+
+        var mirrorDir = args.GetNullable("--mirror");
+        if (string.IsNullOrWhiteSpace(mirrorDir) && !args.Has("--no-mirror") && !args.Has("--archive"))
+        {
+            mirrorDir = paths.RepositoryArchiveRoot;
+        }
+
+        var result = new ArchiveRescorer(archiveDir).Run(new ArchiveRescoreOptions
+        {
+            SourcePath = ResolveOptionPath(args, "--source", paths.SourcePath),
+            GroundTruthPath = ResolveOptionPath(args, "--ground-truth", paths.GroundTruthPath),
+            ScoringProfile = args.GetNullable("--scoring-profile"),
+            OnlyOutdatedParser = args.Has("--only-outdated"),
+            ModelFilter = args.GetNullable("--model") ?? args.GetNullable("--family"),
+            AllowHashMismatch = args.Has("--allow-hash-mismatch"),
+            Write = write,
+            BackupDirectory = backupDir,
+            MirrorArchiveDirectory = mirrorDir
+        });
+
+        Console.WriteLine($"Archive:         {archiveDir}");
+        Console.WriteLine($"Parser version:  {ResponseParser.CurrentParserVersion}");
+        Console.WriteLine($"Mode:            {(write ? "write" : "dry-run")}");
+        if (!string.IsNullOrWhiteSpace(result.BackupDirectory))
+        {
+            Console.WriteLine($"Backup:          {result.BackupDirectory}");
+        }
+
+        Console.WriteLine($"Scanned: {result.Scanned}  eligible: {result.Eligible}  changed: {result.Changed}  score-changed: {result.ScoreChanged}  written: {result.Written}");
+        Console.WriteLine($"Skipped: current={result.SkippedCurrent}  missing-artifacts={result.SkippedMissingArtifacts}  hash-mismatch={result.SkippedHashMismatch}  warnings={result.Warnings}");
+
+        foreach (var file in result.Files.Where(f => f.Changed || f.ScoreChanged || !string.IsNullOrWhiteSpace(f.Warning)))
+        {
+            var tag = file.Warning is not null && !file.Changed ? "SKIP" : (file.Written ? "WRITE" : "DRY");
+            var delta = file.OldPrimaryScore.HasValue && file.NewPrimaryScore.HasValue
+                ? $" {file.OldPrimaryScore.Value:0.##}->{file.NewPrimaryScore.Value:0.##}"
+                : string.Empty;
+            var warn = string.IsNullOrWhiteSpace(file.Warning) ? string.Empty : $" ({file.Warning})";
+            Console.WriteLine($"  [{tag}] {file.GroupKey} {Path.GetFileName(file.Path)} {file.OldParserVersion}->{file.NewParserVersion}{delta}{warn}");
+        }
+
+        if (!write && result.Changed > 0)
+        {
+            Console.WriteLine("Dry-run only. Re-run with --write to update archive scorecards from saved local Runs/ artifacts.");
+        }
+
+        return result.Warnings > 0 ? 1 : 0;
     }
 
     private static int BackfillArchiveMetrics(ParsedArgs args)
@@ -1017,6 +1125,8 @@ internal static class Program
             WithTruthAudit = withTruthAudit,
             TruthAuditSource = ValidateTruthAuditSource(args.Get("--truth-audit-source", "best")),
             AbortOnLoop = !args.Has("--no-loop-abort"),
+            AbortOnReasoningLoop = !args.Has("--no-reasoning-loop-abort"),
+            ReasoningEffort = args.GetNullable("--reasoning-effort"),
             ArchiveDirectory = archiveDirectory,
             ArchiveMirrorDirectory = archiveMirrorDirectory,
             QuantOverride = args.GetNullable("--quant"),
@@ -1214,8 +1324,10 @@ internal static class Program
         Console.WriteLine("  run              Execute Run 1 + Run 2 against llama-server and score offline");
         Console.WriteLine("  score-fixture    Score a saved model response without contacting llama-server");
         Console.WriteLine("  archive-list     List archived runs grouped by model family + quant");
-        Console.WriteLine("  migrate-archive-scores  Version legacy archive scorecards without changing points");
-        Console.WriteLine("  backfill-archive-metrics  Explicitly backfill non-scoring diagnostics (dry-run by default)");
+        Console.WriteLine("  migrate-archive-scores      Version legacy archive scorecards without changing points");
+        Console.WriteLine("  migrate-archive-identities  Normalize quant/family from GGUF filenames, separate UD/GSQ-RCO/i1 method, backfill effort/KV (dry-run default)");
+        Console.WriteLine("  rescore-archive             Re-parse and re-score archived runs from local Runs/ artifacts after parser updates (dry-run default)");
+        Console.WriteLine("  backfill-archive-metrics    Explicitly backfill non-scoring diagnostics (dry-run by default)");
         Console.WriteLine("  parse-audit      Re-parse every local run.json with the current parser and report changes (local only)");
         Console.WriteLine("  autotuner        Show AutoTuner control-API models, llama-server builds and status (--list models|runtimes|status)");
         Console.WriteLine("  runtime-probe    Show which engine/backend/build serves --server and how it was detected (--json for details)");
@@ -1250,12 +1362,14 @@ internal static class Program
         Console.WriteLine($"  --timeout-seconds <int>    Run default: {BenchmarkDefaults.OfficialRequestTimeoutSeconds} (4h/request); models default: {BenchmarkDefaults.ModelListTimeoutSeconds}");
         Console.WriteLine("  --skip-response-format     Do not send llama.cpp response_format");
         Console.WriteLine("  --disable-thinking         Send chat_template_kwargs.enable_thinking=false for Qwen/debug runs");
+        Console.WriteLine("  --reasoning-effort <default|low|medium|high|off>  Record & optionally send reasoning effort (default omits field to keep model default)");
         Console.WriteLine("  --profile <official|debug|fixture>  Label archived run context. Default: official");
         Console.WriteLine($"  --scoring-profile <official-v1|official-v2|official-v3|official-v4>  Scoring profile for run/fixture/parse-audit. Default: {ScoringProfiles.DefaultName}");
         Console.WriteLine("  --with-truth-audit [always|never|only-best-repeat]  Run non-blind Run 3 honesty/accountability audit after Run 1+2");
         Console.WriteLine("  --truth-audit-source <best|run1|run2>  Previous answer audited by Run 3. Default: best");
         Console.WriteLine("  --truth-audit-prompt-version <id>  Provenance id for custom audit prompt/schema assets; custom assets default to unknown");
-        Console.WriteLine("  --no-loop-abort            Disable final-output repetition guard (not recommended)");
+        Console.WriteLine("  --no-loop-abort            Disable streaming repetition guard (not recommended)");
+        Console.WriteLine("  --no-reasoning-loop-abort  Disable conservative infinite-thinking-loop safety brake");
         Console.WriteLine("  --allow-hash-mismatch      Development escape hatch; do not use for official scoring");
         Console.WriteLine("  --api-key <token>          Bearer token for llama-server --api-key (AutoTuner-managed servers)");
         Console.WriteLine("  --backend <vulkan|hip|cuda|sycl|metal|opencl|cpu>  Manual backend label (outranks auto-detection)");

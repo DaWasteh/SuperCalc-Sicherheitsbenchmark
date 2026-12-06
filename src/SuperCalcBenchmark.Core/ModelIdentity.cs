@@ -4,13 +4,16 @@ namespace SuperCalcBenchmark.Core;
 
 /// <summary>
 /// Splits a raw llama.cpp model id (which is usually a GGUF file name or a llama-server
-/// alias) into a stable model family and an explicit quantization label, so the archive can
-/// group every quant of the same model together (e.g. all qwen3-coder-30b runs) while still
-/// telling Q4_K_M apart from IQ3_XXS in a comparison.
+/// alias) plus an optional GGUF file path into a stable model family, an explicit pure
+/// quantization label (without methodology prefixes like <c>UD</c>, <c>GSQ-RCO</c>, or
+/// <c>i1</c>), and an optional quantization methodology (<see cref="ModelIdentityInfo.QuantMethod"/>).
 ///
 /// llama.cpp / GGUF quant tokens we recognise:
-///   Q2_K, Q3_K_S/M/L, Q4_0, Q4_1, Q4_K_S/M, Q5_K_M, Q6_K, Q8_0, ...
-///   IQ1_S, IQ2_XXS/XS/S/M, IQ3_XXS/XS/S/M, IQ4_NL, IQ4_XS, ...
+///   Q1_0, Q2_0, Q2_K, Q3_K_S/M/L/XL, Q4_0, Q4_1, Q4_K_S/M/L/XL, Q5_K_M/XL, Q6_K/L/XL, Q8_0, Q8_K_XL/P, ...
+///   IQ1_S/M, IQ2_XXS/XS/S/M, IQ3_XXS/XS/S/M, IQ4_NL, IQ4_XS, ...
+///   TQ1_0, TQ2_0, PQ1_0, PQ2_0, PTQ1_0, PTQ2_0 (ternary / Prism-ML)
+///   MXFP4, NVFP4, NVFP4-Q4_K_M, Q4_0-ROCmFP4-COHERENT, Q4_0-ROCmFP4-STRIX_LEAN
+///   TQ2_0-head-Q4_K (explicit head-quant compound recipes)
 ///   F16, FP16, BF16, F32, FP32
 /// </summary>
 public static partial class ModelIdentity
@@ -18,56 +21,168 @@ public static partial class ModelIdentity
     public const string UnknownQuant = "unknown-quant";
 
     /// <summary>
-    /// Resolves family + quant for a model id. Quant precedence (highest first):
+    /// Resolves family + pure quant + methodology for a model id. Quant precedence (highest first):
     ///   1. <paramref name="quantOverride"/> — explicit manual input (UI field / --quant);
     ///      the archive must stay manually editable, so a hand-entered value always wins.
-    ///   2. <paramref name="serverFtype"/> — authoritative file type reported by llama-server
-    ///      via GET /v1/models data[].meta.ftype (llama.cpp PR #25134, build b9860+), e.g.
-    ///      "Q4_K - Medium" or "(guessed) Q8_0". Beats name-based guessing because it reads
-    ///      the GGUF ftype header the model was actually quantized with.
-    ///   3. name-based <see cref="DetectQuant"/> regex fallback (legacy path).
+    ///   2. Name-based quant extracted from <paramref name="rawModelId"/> or <paramref name="modelPath"/>
+    ///      (when llama-server runs with <c>-a &lt;alias&gt;</c> stripping the GGUF suffix), ONLY when
+    ///      it refines <paramref name="serverFtype"/> (same bit-width base, compound recipe like
+    ///      <c>Q4_0-ROCmFP4-COHERENT</c>/<c>NVFP4-Q4_K_M</c>, or dynamic <c>UD-*_K_XL</c> on a hybrid
+    ///      BF16/F16 GGUF header) or when <paramref name="serverFtype"/> is absent/unmapped.
+    ///   3. <paramref name="serverFtype"/> — authoritative file type reported by llama-server
+    ///      via GET /v1/models data[].meta.ftype (beats contradicting plain name guesses).
     ///   4. <see cref="UnknownQuant"/>.
     /// </summary>
-    public static ModelIdentityInfo Parse(string? rawModelId, string? quantOverride = null, string? serverFtype = null)
+    public static ModelIdentityInfo Parse(
+        string? rawModelId,
+        string? quantOverride = null,
+        string? serverFtype = null,
+        string? modelPath = null)
     {
         var raw = (rawModelId ?? string.Empty).Trim();
         var stem = StripPathAndExtension(raw);
+        var pathStem = StripPathAndExtension((modelPath ?? string.Empty).Trim());
 
-        var nameDetectedQuant = DetectQuant(stem);
+        var rawQuant = DetectQuant(stem);
+        var pathQuant = string.IsNullOrWhiteSpace(pathStem) ? null : DetectQuant(pathStem);
+        var nameDetectedQuant = ChooseMoreSpecificNameQuant(rawQuant, pathQuant);
+
+        var quantMethod = DetectQuantMethod(stem) ?? DetectQuantMethod(pathStem);
+
         // MXFP4 exists only as the MoE file type; the archive uses one label for every spelling
         // ("mxfp4_moe", "moe-mxfp4", server "MXFP4 MoE") so uploads of one model share a group.
-        var serverQuant = NormalizeServerFtype(serverFtype) is { } ftypeQuant && ftypeQuant.StartsWith("MXFP4", StringComparison.OrdinalIgnoreCase)
+        var normalizedServer = NormalizeServerFtype(serverFtype);
+        var serverQuant = normalizedServer is not null && normalizedServer.StartsWith("MXFP4", StringComparison.OrdinalIgnoreCase)
             ? "MXFP4"
-            : NormalizeServerFtype(serverFtype);
+            : normalizedServer;
 
-        // The server ftype (dominant tensor type from the GGUF header) outranks a contradicting
-        // name-based guess. A name that only refines it (Q6_K_L, UD_Q8_K_XL, NVFP4-Q4_K_M: same
-        // bit-width base, mixed-quant recipe) is more specific and wins, otherwise every such
-        // upload would be merged into the plain ftype group. The manual override outranks all.
         var nameRefinesServer = serverQuant is not null
                                 && nameDetectedQuant is not null
                                 && !string.Equals(serverQuant, nameDetectedQuant, StringComparison.OrdinalIgnoreCase)
-                                && QuantBase(serverQuant) is { } serverBase
-                                && string.Equals(serverBase, QuantBase(nameDetectedQuant), StringComparison.OrdinalIgnoreCase);
+                                && IsRefinement(nameDetectedQuant, serverQuant, quantMethod);
+
         var authoritativeQuant = nameRefinesServer ? nameDetectedQuant : serverQuant ?? nameDetectedQuant;
         var quant = !string.IsNullOrWhiteSpace(quantOverride)
             ? quantOverride.Trim()
             : authoritativeQuant ?? UnknownQuant;
 
-        // Family derivation strips whichever quant we believe in, so the server-reported
-        // token (e.g. "Q4_K_M") is removed from the family just like a name-encoded one.
-        var family = DeriveFamily(stem, authoritativeQuant);
+        // Derive the family from rawModelId when non-empty (preserving the concise alias if
+        // present), stripping both quant tokens and methodology markers (UD, GSQ-RCO, i1, imatrix).
+        var familySource = !string.IsNullOrWhiteSpace(stem) ? stem : pathStem;
+        var family = DeriveFamily(familySource, authoritativeQuant);
 
         return new ModelIdentityInfo
         {
             RawModelId = raw,
             Family = family,
             Quant = quant,
+            QuantMethod = quantMethod,
             QuantWasDetected = authoritativeQuant is not null,
             QuantSource = string.IsNullOrWhiteSpace(quantOverride)
-                ? (serverQuant is not null && !nameRefinesServer ? QuantSource.Server : (nameDetectedQuant is not null ? QuantSource.Name : QuantSource.None))
+                ? (serverQuant is not null && !nameRefinesServer
+                    ? QuantSource.Server
+                    : (nameDetectedQuant is not null ? QuantSource.Name : QuantSource.None))
                 : QuantSource.Manual
         };
+    }
+
+    private static string? ChooseMoreSpecificNameQuant(string? rawQuant, string? pathQuant)
+    {
+        if (string.IsNullOrWhiteSpace(rawQuant))
+        {
+            return pathQuant;
+        }
+
+        if (string.IsNullOrWhiteSpace(pathQuant))
+        {
+            return rawQuant;
+        }
+
+        if (string.Equals(rawQuant, pathQuant, StringComparison.OrdinalIgnoreCase))
+        {
+            return pathQuant;
+        }
+
+        // Prefer the path quant when it refines the alias quant (e.g. alias "Q6_K" vs file "Q6_K_XL").
+        return pathQuant.Length > rawQuant.Length && QuantBase(pathQuant) == QuantBase(rawQuant)
+            ? pathQuant
+            : rawQuant;
+    }
+
+    private static bool IsRefinement(string nameQuant, string serverQuant, string? quantMethod)
+    {
+        var serverBase = QuantBase(serverQuant);
+        var nameBase = QuantBase(nameQuant);
+        if (serverBase is not null && string.Equals(serverBase, nameBase, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        // Unsloth Dynamic (UD) mixed-quant uploads on hybrid BF16/NVFP4 architectures (e.g.
+        // Inkling-2-Mini-UD-Q8_K_XL.gguf, 330 BF16 + 40 NVFP4 tensors) carry file_type=BF16 in
+        // their GGUF header despite being an explicit UD-*_K_XL recipe.
+        if (string.Equals(quantMethod, "UD", StringComparison.OrdinalIgnoreCase)
+            && IsMixedRecipeSuffix(nameQuant)
+            && serverBase is "BF16" or "F16" or "Q8" or "Q6" or "Q5" or "Q4")
+        {
+            return true;
+        }
+
+        // Compound custom-format names (e.g. Q4_0-ROCmFP4-COHERENT, NVFP4-Q4_K_M, TQ2_0-head-Q4_K)
+        // refine their base tensor type reported by llama-server.
+        if (nameQuant.Contains("ROCMFP4", StringComparison.OrdinalIgnoreCase)
+            && serverBase is "Q4" or "MXFP4" or "NVFP4" or "ROCMFP4")
+        {
+            return true;
+        }
+
+        if (nameQuant.StartsWith("NVFP4-", StringComparison.OrdinalIgnoreCase)
+            && (serverBase is "NVFP4" || (nameBase is not null && string.Equals(serverBase, nameBase, StringComparison.OrdinalIgnoreCase))))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsMixedRecipeSuffix(string quant)
+        => quant.EndsWith("_XL", StringComparison.OrdinalIgnoreCase)
+           || quant.EndsWith("_XXL", StringComparison.OrdinalIgnoreCase)
+           || quant.EndsWith("_L", StringComparison.OrdinalIgnoreCase)
+           || quant.EndsWith("_P", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Normalizes a quantization token that may still carry a legacy methodology prefix
+    /// (e.g. <c>UD_Q6_K_XL</c> → <c>Q6_K_XL</c> with method <c>UD</c>, <c>i1_Q6_K</c> → <c>Q6_K</c>).
+    /// </summary>
+    public static (string Quant, string? Method) SplitMethodologyFromQuant(string? quant)
+    {
+        var trimmed = (quant ?? string.Empty).Trim();
+        if (trimmed.Length == 0)
+        {
+            return (UnknownQuant, null);
+        }
+
+        if (trimmed.StartsWith("UD_", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("UD-", StringComparison.OrdinalIgnoreCase))
+        {
+            return (trimmed[3..].Trim(), "UD");
+        }
+
+        if (trimmed.StartsWith("GSQ_RCO_", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("GSQ-RCO-", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("GSQ-RCO_", StringComparison.OrdinalIgnoreCase))
+        {
+            return (trimmed[8..].Trim(), "GSQ-RCO");
+        }
+
+        if (trimmed.StartsWith("i1_", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("i1-", StringComparison.OrdinalIgnoreCase))
+        {
+            return (trimmed[3..].Trim(), "i1");
+        }
+
+        return (trimmed, null);
     }
 
     /// <summary>
@@ -83,7 +198,6 @@ public static partial class ModelIdentity
     ///   "all F32"                       -> "F32"
     ///   "unknown, may not work"         -> null
     /// Returns null for null/blank/unrecognizable input so callers fall back to name detection.
-    /// The mapping mirrors the switch table in src/llama-model-loader.cpp verbatim.
     /// </summary>
     public static string? NormalizeServerFtype(string? serverFtype)
     {
@@ -107,20 +221,41 @@ public static partial class ModelIdentity
             return canonical;
         }
 
+        // Case-insensitive match for forks / custom builds emitting e.g. "PQ2_0 - ...", "PTQ1_0", "Q2_0 - ...".
+        var dash = value.IndexOf(" - ", StringComparison.Ordinal);
+        var head = (dash > 0 ? value[..dash] : value).Trim();
+        if (ServerFtypeMap.TryGetValue(head, out canonical))
+        {
+            return canonical;
+        }
+
+        if (head.Length <= 32
+            && !head.Contains("unknown", StringComparison.OrdinalIgnoreCase)
+            && !head.Contains(' ', StringComparison.Ordinal))
+        {
+            var matched = QuantRegex().Match(head);
+            if (matched.Success && matched.Length == head.Length)
+            {
+                return NormalizeQuantToken(matched.Value);
+            }
+        }
+
         // Unknown / unmapped ftype ("unknown, may not work" or a future quant we have not
         // taught the map). Do not fabricate a label — let the name-based detector try next.
         return null;
     }
 
-    // Verbatim mirror of llama_ftype_name()'s switch in src/llama-model-loader.cpp (PR #25134).
-    // Keys are the exact C++ string literals (case-sensitive as emitted); values are the
-    // canonical archive tokens that line up with DetectQuant's output and the group-key format.
+    // Verbatim mirror of llama_ftype_name()'s switch in src/llama-model-loader.cpp (PR #25134),
+    // extended with newer llama.cpp & Prism-ML / ROCmFP4 tokens (file_types 41, 102, 106, 141, 143).
     private static readonly Dictionary<string, string> ServerFtypeMap = new(StringComparer.Ordinal)
     {
         ["all F32"] = "F32",
         ["F16"] = "F16",
         ["BF16"] = "BF16",
         ["Q1_0"] = "Q1_0",
+        ["Q1_0_G128"] = "Q1_0_G128",
+        ["Q2_0"] = "Q2_0",
+        ["Q3_0"] = "Q3_0",
         ["Q4_0"] = "Q4_0",
         ["Q4_1"] = "Q4_1",
         ["Q5_0"] = "Q5_0",
@@ -128,6 +263,11 @@ public static partial class ModelIdentity
         ["Q8_0"] = "Q8_0",
         ["MXFP4 MoE"] = "MXFP4_MoE",
         ["NVFP4"] = "NVFP4",
+        ["PQ1_0"] = "PQ1_0",
+        ["PQ2_0"] = "PQ2_0",
+        ["PTQ1_0"] = "PTQ1_0",
+        ["PTQ2_0"] = "PTQ2_0",
+        ["ROCmFP4"] = "ROCmFP4",
         ["Q2_K - Medium"] = "Q2_K",
         ["Q2_K - Small"] = "Q2_K_S",
         ["Q3_K - Small"] = "Q3_K_S",
@@ -155,6 +295,27 @@ public static partial class ModelIdentity
         // not a clean token prefix, so it needs an explicit entry rather than suffix stripping.
         ["IQ3_S mix - 3.66 bpw"] = "IQ3_M"
     };
+
+    /// <summary>Estimates nominal bit width for a canonical quant label.</summary>
+    public static double? EstimateQuantBits(string? quant)
+    {
+        if (string.IsNullOrWhiteSpace(quant))
+        {
+            return null;
+        }
+
+        var upper = quant.ToUpperInvariant();
+        if (upper.Contains("PTQ1", StringComparison.Ordinal) || upper.Contains("PQ1", StringComparison.Ordinal) || upper.Contains("TQ1", StringComparison.Ordinal) || upper.Contains("IQ1", StringComparison.Ordinal) || upper.Contains("Q1_", StringComparison.Ordinal) || upper == "Q1") return 1;
+        if (upper.Contains("PTQ2", StringComparison.Ordinal) || upper.Contains("PQ2", StringComparison.Ordinal) || upper.Contains("TQ2", StringComparison.Ordinal) || upper.Contains("IQ2", StringComparison.Ordinal) || upper.Contains("Q2_", StringComparison.Ordinal) || upper == "Q2") return 2;
+        if (upper.Contains("IQ3", StringComparison.Ordinal) || upper.Contains("Q3_", StringComparison.Ordinal) || upper == "Q3") return 3;
+        if (upper.Contains("ROCMFP4", StringComparison.Ordinal) || upper.Contains("MXFP4", StringComparison.Ordinal) || upper.Contains("NVFP4", StringComparison.Ordinal) || upper.Contains("IQ4", StringComparison.Ordinal) || upper.Contains("Q4_", StringComparison.Ordinal) || upper == "Q4") return 4;
+        if (upper.Contains("IQ5", StringComparison.Ordinal) || upper.Contains("Q5_", StringComparison.Ordinal) || upper == "Q5") return 5;
+        if (upper.Contains("IQ6", StringComparison.Ordinal) || upper.Contains("Q6_", StringComparison.Ordinal) || upper == "Q6") return 6;
+        if (upper.Contains("Q8", StringComparison.Ordinal) || upper.Contains("FP8", StringComparison.Ordinal)) return 8;
+        if (upper.Contains("BF16", StringComparison.Ordinal) || upper.Contains("F16", StringComparison.Ordinal) || upper.Contains("FP16", StringComparison.Ordinal)) return 16;
+        if (upper.Contains("F32", StringComparison.Ordinal) || upper.Contains("FP32", StringComparison.Ordinal)) return 32;
+        return null;
+    }
 
     /// <summary>
     /// Stable folder/group key combining family and quant, e.g. "qwen3-coder-30b__Q4_K_M".
@@ -194,11 +355,46 @@ public static partial class ModelIdentity
         return leaf.Trim();
     }
 
-    /// <summary>Bit-width base of a quant token ("Q6", "IQ4", "BF16"), used to tell a refinement from a contradiction.</summary>
+    /// <summary>Bit-width base of a quant token ("Q6", "IQ4", "BF16", "PQ2"), used to tell a refinement from a contradiction.</summary>
     private static string? QuantBase(string quant)
     {
         var match = QuantBaseRegex().Match(quant);
         return match.Success ? match.Groups[1].Value.ToUpperInvariant() : null;
+    }
+
+    /// <summary>
+    /// Extracts the quantization methodology token (e.g. <c>UD</c>, <c>GSQ-RCO</c>, <c>i1</c>,
+    /// <c>imatrix</c>) without polluting <see cref="ModelIdentityInfo.Quant"/> or <see cref="ModelIdentityInfo.Family"/>.
+    /// </summary>
+    public static string? DetectQuantMethod(string? stemOrName)
+    {
+        if (string.IsNullOrWhiteSpace(stemOrName))
+        {
+            return null;
+        }
+
+        var stem = StripPathAndExtension(stemOrName);
+        if (GsqRcoMethodRegex().IsMatch(stem))
+        {
+            return "GSQ-RCO";
+        }
+
+        if (UdMethodRegex().IsMatch(stem))
+        {
+            return "UD";
+        }
+
+        if (I1MethodRegex().IsMatch(stem))
+        {
+            return "i1";
+        }
+
+        if (ImatrixMethodRegex().IsMatch(stem))
+        {
+            return "imatrix";
+        }
+
+        return null;
     }
 
     private static string? DetectQuant(string stem)
@@ -214,23 +410,52 @@ public static partial class ModelIdentity
             return null;
         }
 
-        // Normalise aliases to one label: FP16/FP32 floats, "UD-" prefix, every MXFP4(/MoE) spelling.
-        var value = match.Value.ToUpperInvariant();
-        if (value.Contains("MXFP4", StringComparison.Ordinal))
+        return NormalizeQuantToken(match.Value);
+    }
+
+    private static string NormalizeQuantToken(string rawMatch)
+    {
+        var value = rawMatch.Trim();
+        var upper = value.ToUpperInvariant();
+        if (upper.Contains("MXFP4", StringComparison.Ordinal))
         {
             return "MXFP4";
         }
 
-        if (value.StartsWith("UD-", StringComparison.Ordinal))
+        // Strip methodology prefix if it was captured alongside the quant token.
+        if (upper.StartsWith("UD-", StringComparison.Ordinal) || upper.StartsWith("UD_", StringComparison.Ordinal))
         {
-            value = "UD_" + value[3..];
+            value = value[3..];
+            upper = value.ToUpperInvariant();
+        }
+        else if (upper.StartsWith("GSQ-RCO-", StringComparison.Ordinal) || upper.StartsWith("GSQ_RCO_", StringComparison.Ordinal))
+        {
+            value = value[8..];
+            upper = value.ToUpperInvariant();
+        }
+        else if (upper.StartsWith("I1-", StringComparison.Ordinal) || upper.StartsWith("I1_", StringComparison.Ordinal))
+        {
+            value = value[3..];
+            upper = value.ToUpperInvariant();
         }
 
-        return value switch
+        // Preserve canonical casing for ROCmFP4 variants (e.g. Q4_0-ROCmFP4-COHERENT).
+        if (upper.Contains("ROCMFP4", StringComparison.Ordinal))
+        {
+            return Regex.Replace(upper, "ROCMFP4", "ROCmFP4", RegexOptions.CultureInvariant);
+        }
+
+        // Preserve canonical lowercase "-head-" separator in compound head quants (TQ2_0-head-Q4_K).
+        if (upper.Contains("-HEAD-", StringComparison.Ordinal) || upper.Contains("_HEAD_", StringComparison.Ordinal))
+        {
+            return Regex.Replace(upper, "[-_]HEAD[-_]", "-head-", RegexOptions.CultureInvariant);
+        }
+
+        return upper switch
         {
             "FP16" => "F16",
             "FP32" => "F32",
-            _ => value
+            _ => upper
         };
     }
 
@@ -243,13 +468,14 @@ public static partial class ModelIdentity
 
         var family = stem;
 
-        // Remove the detected quant token (and an adjacent separator) from the family name.
+        // Remove any detected quant token (and an adjacent separator) from the family name.
         if (!string.IsNullOrWhiteSpace(detectedQuant))
         {
             family = QuantStripRegex().Replace(family, string.Empty);
         }
 
-        // Drop common packaging noise so different uploads of the same model collapse together.
+        // Always strip packaging & quantization methodology tokens (UD, GSQ-RCO, i1, imatrix, ...)
+        // so methodologies never split a single model into multiple unrelated families.
         family = NoiseRegex().Replace(family, string.Empty);
 
         // Collapse leftover separators.
@@ -258,10 +484,21 @@ public static partial class ModelIdentity
         return string.IsNullOrWhiteSpace(family) ? "unknown-model" : family.ToLowerInvariant();
     }
 
-    // Compound/prefixed tokens first (NVFP4-Q4_K_M, UD-Q4_K_XL), then IQ, K-quants with
-    // _XL/_L/_M/_S recipes, legacy Qn_n (incl. Q1_0 and Q4_0_4_4), ternary TQ, FP4 formats, floats.
+    // Compound tokens first (Q4_0-ROCmFP4-COHERENT, NVFP4-Q4_K_M, TQ2_0-head-Q4_K),
+    // then ROCmFP4 standalone, Prism-ML ternary/PQ/PTQ, IQ, K-quants with _XXL/_XL/_L/_M/_S/_P,
+    // legacy Qn_n (incl. Q1_0, Q1_0_G128, Q2_0, Q4_0_4_4), MXFP4, NVFP4, floats.
+    // Methodology prefixes (UD-, GSQ-RCO-, i1-) are stripped cleanly into QuantMethod.
+    private const string SingleQuantAtom =
+        @"PTQ[12]_0|PQ[12]_0|TQ[12]_0|IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[1-8]_K(?:_(?:XXL|XL|L|M|S|P))?|Q1_0_G\d+|Q[1-8]_[01](?:_[48]_[48])?";
+
     private const string QuantPattern =
-        @"NVFP4[-_]Q[1-8]_K(?:_(?:XL|L|M|S))?|(?:UD[-_])?(?:IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[1-8]_K(?:_(?:XXL|XL|L|M|S))?|Q[1-8]_[01](?:_[48]_[48])?|TQ[12]_0)|(?:MOE[-_])?MXFP4(?:[-_]MOE)?|NVFP4|BF16|FP16|FP32|F16|F32";
+        @"Q[1-8]_[01][-_]ROCmFP4(?:[-_](?:COHERENT|STRIX[-_]LEAN|[A-Z][A-Z0-9_]{1,18}))?"
+        + @"|ROCmFP4(?:[-_](?:COHERENT|STRIX[-_]LEAN|[A-Z][A-Z0-9_]{1,18}))?"
+        + @"|NVFP4[-_]Q[1-8]_K(?:_(?:XXL|XL|L|M|S|P))?"
+        + @"|(?:TQ[12]_0|PQ[12]_0|PTQ[12]_0)[-_]head[-_](?:" + SingleQuantAtom + @")"
+        + @"|(?:(?:UD|GSQ[-_]RCO|i1)[-_])?(?:" + SingleQuantAtom + @")"
+        + @"|(?:MOE[-_])?MXFP4(?:[-_]MOE)?"
+        + @"|NVFP4|BF16|FP16|FP32|F16|F32";
 
     [GeneratedRegex(@"(?<![A-Za-z0-9])(" + QuantPattern + @")(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
     private static partial Regex QuantRegex();
@@ -269,14 +506,26 @@ public static partial class ModelIdentity
     [GeneratedRegex(@"[-_.]?(" + QuantPattern + @")(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
     private static partial Regex QuantStripRegex();
 
-    [GeneratedRegex(@"(?:UD[-_]|NVFP4[-_])?(I?Q\d|TQ\d|BF16|F16|F32|MXFP4|NVFP4)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:UD[-_]|GSQ[-_]RCO[-_]|i1[-_]|NVFP4[-_])?(PTQ\d|PQ\d|TQ\d|I?Q\d|BF16|F16|F32|MXFP4|NVFP4|ROCMFP4)", RegexOptions.IgnoreCase)]
     private static partial Regex QuantBaseRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9])gsq[-_]rco(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
+    private static partial Regex GsqRcoMethodRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9])ud(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
+    private static partial Regex UdMethodRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9])i1(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
+    private static partial Regex I1MethodRegex();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9])(?:imatrix|imat)(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
+    private static partial Regex ImatrixMethodRegex();
 
     [GeneratedRegex(@"-\d{5}-of-\d{5}$", RegexOptions.IgnoreCase)]
     private static partial Regex ShardSuffixRegex();
 
     [GeneratedRegex(
-        @"[-_.]?(gguf|ggml|imatrix|imat|i1|gptq|awq|exl2|safetensors)(?![A-Za-z0-9])",
+        @"(?<![A-Za-z0-9])[-_.]?(gguf|ggml|imatrix|imat|gsq[-_]rco|ud|i1|gptq|awq|exl2|safetensors)(?![A-Za-z0-9])",
         RegexOptions.IgnoreCase)]
     private static partial Regex NoiseRegex();
 
@@ -297,6 +546,13 @@ public sealed class ModelIdentityInfo
     public string RawModelId { get; init; } = string.Empty;
     public string Family { get; init; } = "unknown-model";
     public string Quant { get; init; } = ModelIdentity.UnknownQuant;
+
+    /// <summary>
+    /// Quantization methodology extracted separately from <see cref="Quant"/> and
+    /// <see cref="Family"/> (e.g. <c>UD</c>, <c>GSQ-RCO</c>, <c>i1</c>, <c>imatrix</c>).
+    /// </summary>
+    public string? QuantMethod { get; init; }
+
     public bool QuantWasDetected { get; init; }
 
     /// <summary>Which precedence layer supplied <see cref="Quant"/> (manual / server / name / none).</summary>

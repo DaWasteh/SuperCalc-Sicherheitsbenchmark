@@ -339,12 +339,15 @@ public sealed class CampaignRunner
                             abortTokens.Run1,
                             abortTokens.Run2,
                             abortTokens.Run3).ConfigureAwait(false);
-                        state.Results.Add(result);
+                        // Keep only compact score/path metadata across repeats so long campaigns
+                        // never retain gigabytes of prompts, reasoning traces, and raw SSE strings.
+                        state.Results.Add(CompactForRetention(result));
                         state.CompletedRepeats = repeat;
                         state.Runtime ??= result.Runtime;
                         state.Message = $"{state.CompletedRepeats}/{repeats} repeat(s) done, best {state.BestScore:0.##}";
                         onItemChanged?.Invoke(state);
                         onResultCompleted?.Invoke(result);
+                        TryWriteSummary(BuildSummary(campaignId, startedAt, DateTimeOffset.UtcNow, _stopMode, plan, tunerVersion, progressItems), progress: null);
                     }
                     catch (OperationCanceledException) when (_stopMode == CampaignStopMode.Immediately && !cancellationToken.IsCancellationRequested)
                     {
@@ -419,38 +422,67 @@ public sealed class CampaignRunner
             _immediateCancellation = null;
         }
 
-        var summary = new CampaignSummary
-        {
-            CampaignId = campaignId,
-            StartedAt = startedAt,
-            CompletedAt = DateTimeOffset.UtcNow,
-            StopMode = _stopMode.ToString(),
-            AutoTunerUrl = plan.AutoTuner?.BaseUrl,
-            AutoTunerVersion = tunerVersion,
-            Items = progressItems.Select(state => new CampaignSummaryItem
-            {
-                Label = state.Item.Label,
-                ModelId = state.Item.ModelId,
-                ModelName = state.Item.ModelName,
-                RuntimeId = state.Item.RuntimeId,
-                State = state.State.ToString(),
-                Message = state.Message,
-                RepeatsPlanned = Math.Max(1, state.Item.Repeats),
-                RepeatsCompleted = state.CompletedRepeats,
-                Engine = state.Runtime?.Engine,
-                Backend = state.Runtime?.Backend,
-                Build = state.Runtime?.EngineVersion,
-                BestScore = state.BestScore,
-                MeanScore = state.MeanScore,
-                RunDirectories = state.Results.Select(r => r.OutputDirectory).ToList(),
-                ArchivedRecords = state.Results.Where(r => !string.IsNullOrWhiteSpace(r.ArchivedRecordPath)).Select(r => r.ArchivedRecordPath!).ToList()
-            }).ToList()
-        };
+        var summary = BuildSummary(campaignId, startedAt, DateTimeOffset.UtcNow, _stopMode, plan, tunerVersion, progressItems);
 
         TryWriteSummary(summary, progress);
         progress?.Invoke($"Campaign {campaignId} finished: {summary.Items.Count(i => i.State == "Completed")} completed, {summary.Items.Count(i => i.State == "Failed")} failed, {summary.Items.Count(i => i.State == "Skipped")} skipped.");
         return summary;
     }
+
+    private static CampaignSummary BuildSummary(
+        string campaignId,
+        DateTimeOffset startedAt,
+        DateTimeOffset completedAt,
+        CampaignStopMode stopMode,
+        CampaignPlan plan,
+        string? tunerVersion,
+        List<CampaignItemProgress> progressItems) => new()
+    {
+        CampaignId = campaignId,
+        StartedAt = startedAt,
+        CompletedAt = completedAt,
+        StopMode = stopMode.ToString(),
+        AutoTunerUrl = plan.AutoTuner?.BaseUrl,
+        AutoTunerVersion = tunerVersion,
+        Items = progressItems.Select(state => new CampaignSummaryItem
+        {
+            Label = state.Item.Label,
+            ModelId = state.Item.ModelId,
+            ModelName = state.Item.ModelName,
+            RuntimeId = state.Item.RuntimeId,
+            State = state.State.ToString(),
+            Message = state.Message,
+            RepeatsPlanned = Math.Max(1, state.Item.Repeats),
+            RepeatsCompleted = state.CompletedRepeats,
+            Engine = state.Runtime?.Engine,
+            Backend = state.Runtime?.Backend,
+            Build = state.Runtime?.EngineVersion,
+            BestScore = state.BestScore,
+            MeanScore = state.MeanScore,
+            RunDirectories = state.Results.Select(r => r.OutputDirectory).ToList(),
+            ArchivedRecords = state.Results.Where(r => !string.IsNullOrWhiteSpace(r.ArchivedRecordPath)).Select(r => r.ArchivedRecordPath!).ToList()
+        }).ToList()
+    };
+
+    private static BenchmarkRunResult CompactForRetention(BenchmarkRunResult result) => new()
+    {
+        ToolVersion = result.ToolVersion,
+        BenchmarkId = result.BenchmarkId,
+        BenchmarkProfile = result.BenchmarkProfile,
+        StartedAt = result.StartedAt,
+        CompletedAt = result.CompletedAt,
+        Model = result.Model,
+        Seed = result.Seed,
+        RepeatGroupId = result.RepeatGroupId,
+        RepeatIndex = result.RepeatIndex,
+        RepeatCount = result.RepeatCount,
+        OutputDirectory = result.OutputDirectory,
+        ArchivedRecordPath = result.ArchivedRecordPath,
+        Runtime = result.Runtime,
+        Run1 = new BenchmarkRunArtifacts { RunName = result.Run1.RunName, Score = new ScoringResult { RunName = result.Run1.Score.RunName, ScorePercent = result.Run1.Score.ScorePercent } },
+        Run2 = result.Run2 is null ? null : new BenchmarkRunArtifacts { RunName = result.Run2.RunName, Score = new ScoringResult { RunName = result.Run2.Score.RunName, ScorePercent = result.Run2.Score.ScorePercent } },
+        Run3 = result.Run3 is null ? null : new BenchmarkRunArtifacts { RunName = result.Run3.RunName, Score = new ScoringResult { RunName = result.Run3.Score.RunName, ScorePercent = result.Run3.Score.ScorePercent } }
+    };
 
     private static void TryWriteSummary(CampaignSummary summary, Action<string>? progress)
     {
@@ -459,7 +491,17 @@ public sealed class CampaignRunner
             var directory = Path.Combine(BenchmarkPathResolver.ResolveDataRoot(), "Campaigns");
             Directory.CreateDirectory(directory);
             var path = Path.Combine(directory, TextUtil.SafeFileNamePart(summary.CampaignId) + ".json");
-            File.WriteAllText(path, JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }), System.Text.Encoding.UTF8);
+            var temp = Path.Combine(directory, $".{Path.GetFileName(path)}.tmp-{Guid.NewGuid():N}");
+            try
+            {
+                File.WriteAllText(temp, JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true }), System.Text.Encoding.UTF8);
+                File.Move(temp, path, overwrite: true);
+            }
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { /* ignore */ }
+            }
+
             progress?.Invoke("Campaign summary: " + path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

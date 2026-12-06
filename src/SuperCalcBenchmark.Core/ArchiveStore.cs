@@ -80,7 +80,7 @@ public sealed class ArchiveStore
 
     public static ArchiveRecord BuildRecord(BenchmarkRunResult result, string? quantOverride = null)
     {
-        var identity = ModelIdentity.Parse(result.Model, quantOverride, result.DetectedQuant);
+        var identity = ModelIdentity.Parse(result.Model, quantOverride, result.DetectedQuant, result.Runtime?.ModelPath);
 
         var runs = new List<ArchiveRunScore>();
         if (result.Run1?.Score is not null)
@@ -173,10 +173,21 @@ public sealed class ArchiveStore
             {
                 Family = identity.Family,
                 Quant = identity.Quant,
-                QuantBits = EstimateQuantBits(identity.Quant),
+                QuantMethod = identity.QuantMethod,
+                QuantBits = ModelIdentity.EstimateQuantBits(identity.Quant),
                 GgufFile = string.IsNullOrWhiteSpace(result.Runtime?.ModelPath) ? null : Path.GetFileName(result.Runtime.ModelPath)
             },
-            ServerMetadata = ArchiveServerMetadata.FromRuntime(result.Runtime, result.ServerContextSize, result.CampaignId, result.CampaignItemLabel),
+            ServerMetadata = ArchiveServerMetadata.FromRuntime(
+                result.Runtime,
+                result.ServerContextSize,
+                result.CampaignId,
+                result.CampaignItemLabel,
+                string.IsNullOrWhiteSpace(result.ReasoningEffort)
+                    ? (result.DisableThinking ? "off" : "default")
+                    : result.ReasoningEffort,
+                string.IsNullOrWhiteSpace(result.ReasoningEffortSource)
+                    ? (result.DisableThinking ? "request_disable_thinking" : "model_default")
+                    : result.ReasoningEffortSource),
             RunDirectory = result.OutputDirectory,
             RunLocator = runLocator,
             Runs = runs,
@@ -805,24 +816,320 @@ public sealed class ArchiveStore
         return Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
-    private static double? EstimateQuantBits(string quant)
+    /// <summary>
+    /// Normalizes stored archive identities using the current <see cref="ModelIdentity"/> rules:
+    /// restores GGUF filename quants lost behind stripped llama-server aliases, extracts methodology
+    /// tokens (<c>UD</c>, <c>GSQ-RCO</c>, <c>i1</c>, <c>imatrix</c>) into
+    /// <see cref="ArchiveModelMetadata.QuantMethod"/>, lowercases family names, fills nominal
+    /// <see cref="ArchiveModelMetadata.QuantBits"/>, and optionally backfills missing
+    /// <see cref="ArchiveServerMetadata.ReasoningEffort"/> / <see cref="ArchiveServerMetadata.KvCacheQuant"/>.
+    /// Moves files into the updated <c>&lt;family&gt;__&lt;quant&gt;</c> directory when the group changes.
+    /// </summary>
+    public ArchiveIdentityMigrationResult MigrateIdentities(ArchiveIdentityMigrationOptions options)
     {
-        if (string.IsNullOrWhiteSpace(quant))
+        ArgumentNullException.ThrowIfNull(options);
+        if (!Directory.Exists(_archiveRoot))
         {
-            return null;
+            return new ArchiveIdentityMigrationResult { BackupDirectory = options.BackupDirectory };
         }
 
-        var upper = quant.ToUpperInvariant();
-        if (upper.Contains("IQ1", StringComparison.Ordinal) || upper.Contains("Q1", StringComparison.Ordinal)) return 1;
-        if (upper.Contains("IQ2", StringComparison.Ordinal) || upper.Contains("Q2", StringComparison.Ordinal)) return 2;
-        if (upper.Contains("IQ3", StringComparison.Ordinal) || upper.Contains("Q3", StringComparison.Ordinal)) return 3;
-        if (upper.Contains("IQ4", StringComparison.Ordinal) || upper.Contains("Q4", StringComparison.Ordinal)) return 4;
-        if (upper.Contains("IQ5", StringComparison.Ordinal) || upper.Contains("Q5", StringComparison.Ordinal)) return 5;
-        if (upper.Contains("IQ6", StringComparison.Ordinal) || upper.Contains("Q6", StringComparison.Ordinal)) return 6;
-        if (upper.Contains("Q8", StringComparison.Ordinal)) return 8;
-        if (upper.Contains("F16", StringComparison.Ordinal) || upper.Contains("FP16", StringComparison.Ordinal)) return 16;
-        return null;
+        if (options.Write && string.IsNullOrWhiteSpace(options.BackupDirectory))
+        {
+            throw new InvalidOperationException("A backup directory is required when writing identity migrations.");
+        }
+
+        var files = new List<ArchiveIdentityMigrationFileResult>();
+        var scanned = 0;
+        var changedFiles = 0;
+        var movedFiles = 0;
+        var writtenFiles = 0;
+
+        var candidatePaths = Directory.EnumerateFiles(_archiveRoot, "*.json", SearchOption.AllDirectories)
+            .Where(path => !IsMigrationBackupPath(path))
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        foreach (var path in candidatePaths)
+        {
+            scanned++;
+            ArchiveRecord? record;
+            try
+            {
+                var json = File.ReadAllText(path, Encoding.UTF8);
+                record = JsonSerializer.Deserialize<ArchiveRecord>(json, ReadOptions);
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            {
+                files.Add(new ArchiveIdentityMigrationFileResult { Path = path, Warning = ex.Message });
+                continue;
+            }
+
+            if (record is null || record.Runs.Count == 0)
+            {
+                files.Add(new ArchiveIdentityMigrationFileResult { Path = path, Warning = "No archive runs found." });
+                continue;
+            }
+
+            NormalizeLoadedRecord(record);
+            record.ModelMetadata ??= new ArchiveModelMetadata();
+            record.ServerMetadata ??= new ArchiveServerMetadata();
+
+            var oldFamily = record.ModelFamily;
+            var oldQuant = record.Quant;
+            var oldMethod = record.ModelMetadata.QuantMethod;
+            var oldGroupKey = record.GroupKey;
+            var oldBits = record.ModelMetadata.QuantBits;
+            var oldEffort = record.ServerMetadata.ReasoningEffort;
+            var oldKv = record.ServerMetadata.KvCacheQuant;
+            var oldKvK = record.ServerMetadata.KvTypeK;
+            var oldKvV = record.ServerMetadata.KvTypeV;
+            var oldGguf = record.ModelMetadata.GgufFile;
+
+            var modelPath = FirstNonEmpty(record.ServerMetadata.ModelPath, record.ModelMetadata.GgufFile);
+            if (string.IsNullOrWhiteSpace(record.ModelMetadata.GgufFile) && !string.IsNullOrWhiteSpace(record.ServerMetadata.ModelPath))
+            {
+                record.ModelMetadata.GgufFile = Path.GetFileName(record.ServerMetadata.ModelPath);
+            }
+
+            // 1. Split any legacy methodology prefix (UD_, GSQ_RCO_, i1_) already stored in quant.
+            var (strippedStoredQuant, storedQuantMethod) = ModelIdentity.SplitMethodologyFromQuant(record.Quant);
+
+            // 2. Re-parse using rawModelId + actual GGUF modelPath (with stored quant as server ftype hint
+            //    so contradictions still behave conservatively while GGUF refinements like Q6_K_XL win).
+            var reparsed = ModelIdentity.Parse(
+                rawModelId: string.IsNullOrWhiteSpace(record.RawModelId) ? record.ModelFamily : record.RawModelId,
+                quantOverride: null,
+                serverFtype: string.Equals(strippedStoredQuant, ModelIdentity.UnknownQuant, StringComparison.OrdinalIgnoreCase) ? null : strippedStoredQuant,
+                modelPath: string.IsNullOrWhiteSpace(modelPath) ? null : modelPath);
+
+            // 3. Also extract methodology from family/campaignItemLabel/raw/modelPath.
+            var method = FirstNonEmpty(
+                record.ModelMetadata.QuantMethod,
+                storedQuantMethod,
+                reparsed.QuantMethod,
+                ModelIdentity.DetectQuantMethod(record.ModelFamily),
+                ModelIdentity.DetectQuantMethod(record.ServerMetadata.CampaignItemLabel));
+            var normalizedMethod = string.IsNullOrWhiteSpace(method) ? null : method;
+
+            // Keep manual/non-empty family normalized to lowercase and free of methodology tokens (UD, GSQ-RCO).
+            var targetFamily = ModelIdentity.Parse(record.ModelFamily, quantOverride: "Q8_0").Family;
+            if (string.IsNullOrWhiteSpace(targetFamily) || targetFamily == "unknown-model")
+            {
+                targetFamily = reparsed.Family;
+            }
+
+            // Use the GGUF-refined quant when available; otherwise keep the methodology-stripped stored quant.
+            var targetQuant = !string.IsNullOrWhiteSpace(modelPath) && reparsed.QuantWasDetected
+                ? reparsed.Quant
+                : (string.IsNullOrWhiteSpace(strippedStoredQuant) ? reparsed.Quant : strippedStoredQuant);
+
+            var targetBits = ModelIdentity.EstimateQuantBits(targetQuant) ?? record.ModelMetadata.QuantBits;
+            var targetGroupKey = ModelIdentity.GroupKey(targetFamily, targetQuant);
+
+            // Optional runtime metadata backfill (reasoning effort + KV cache quant from commandLine).
+            var targetKvK = record.ServerMetadata.KvTypeK;
+            var targetKvV = record.ServerMetadata.KvTypeV;
+            var targetEffort = record.ServerMetadata.ReasoningEffort;
+            var targetEffortSource = record.ServerMetadata.ReasoningEffortSource;
+            var targetBudget = record.ServerMetadata.ReasoningBudget;
+            var targetFormat = record.ServerMetadata.ReasoningFormat;
+            var targetPreserve = record.ServerMetadata.ReasoningPreserve;
+
+            if (options.BackfillRuntimeMetadata)
+            {
+                if (!string.IsNullOrWhiteSpace(record.ServerMetadata.CommandLine))
+                {
+                    var parsedArgs = ServerRuntimeProbe.ParseLlamaServerArguments(LocalProcessInspector.Tokenize(record.ServerMetadata.CommandLine));
+                    targetKvK = string.IsNullOrWhiteSpace(targetKvK) ? parsedArgs.KvTypeK : targetKvK;
+                    targetKvV = string.IsNullOrWhiteSpace(targetKvV) ? parsedArgs.KvTypeV : targetKvV;
+                    targetBudget ??= parsedArgs.ReasoningBudget;
+                    targetFormat = string.IsNullOrWhiteSpace(targetFormat) ? parsedArgs.ReasoningFormat : targetFormat;
+                    targetPreserve ??= parsedArgs.ReasoningPreserve;
+                    if (string.IsNullOrWhiteSpace(targetEffort) && !string.IsNullOrWhiteSpace(parsedArgs.ReasoningEffort))
+                    {
+                        targetEffort = parsedArgs.ReasoningEffort;
+                        targetEffortSource = "server_flag";
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(targetEffort))
+                {
+                    if (record.DisableThinking)
+                    {
+                        targetEffort = "off";
+                        targetEffortSource = "request_disable_thinking";
+                    }
+                    else if (targetBudget == 0)
+                    {
+                        targetEffort = "off";
+                        targetEffortSource = "server_budget";
+                    }
+                    else if (targetBudget is > 0)
+                    {
+                        targetEffort = $"budget:{targetBudget}";
+                        targetEffortSource = "server_budget";
+                    }
+                    else
+                    {
+                        targetEffort = "default";
+                        targetEffortSource = "legacy_assumed_default";
+                    }
+                }
+            }
+
+            var targetKv = ServerRuntimeInfo.FormatKvCache(targetKvK, targetKvV);
+
+            var oldDirName = Path.GetFileName(Path.GetDirectoryName(path) ?? string.Empty);
+            var folderNeedsMove = !string.Equals(oldDirName, targetGroupKey, StringComparison.Ordinal);
+            var changed = !string.Equals(oldFamily, targetFamily, StringComparison.Ordinal)
+                          || !string.Equals(oldQuant, targetQuant, StringComparison.Ordinal)
+                          || !string.Equals(oldMethod, normalizedMethod, StringComparison.Ordinal)
+                          || !string.Equals(oldGroupKey, targetGroupKey, StringComparison.Ordinal)
+                          || oldBits != targetBits
+                          || !string.Equals(oldGguf, record.ModelMetadata.GgufFile, StringComparison.Ordinal)
+                          || !string.Equals(oldKvK, targetKvK, StringComparison.Ordinal)
+                          || !string.Equals(oldKvV, targetKvV, StringComparison.Ordinal)
+                          || !string.Equals(oldKv, targetKv, StringComparison.Ordinal)
+                          || !string.Equals(oldEffort, targetEffort, StringComparison.Ordinal)
+                          || folderNeedsMove;
+
+            if (!changed)
+            {
+                continue;
+            }
+
+            changedFiles++;
+            var targetDirectory = Path.Combine(_archiveRoot, TextUtil.SafeFileNamePart(record.BenchmarkId), targetGroupKey);
+            var oldFileName = Path.GetFileName(path);
+            var sep = oldFileName.IndexOf('_');
+            var stamp = sep >= 0 ? oldFileName[..sep] : Path.GetFileNameWithoutExtension(oldFileName);
+            var newPath = Path.Combine(targetDirectory, $"{stamp}_{TextUtil.SafeFileNamePart(targetFamily)}.json");
+            var caseOnlyRename = string.Equals(path, newPath, StringComparison.OrdinalIgnoreCase)
+                                 && !string.Equals(path, newPath, StringComparison.Ordinal);
+            var isDifferentPath = !string.Equals(path, newPath, StringComparison.Ordinal);
+            if (isDifferentPath && !caseOnlyRename && File.Exists(newPath))
+            {
+                newPath = EnsureUniquePath(newPath);
+            }
+
+            string? backupPath = null;
+            if (options.Write)
+            {
+                backupPath = BackupArchiveFile(path, options.BackupDirectory!);
+                record.ModelFamily = targetFamily;
+                record.Quant = targetQuant;
+                record.GroupKey = targetGroupKey;
+                record.ModelMetadata.Family = targetFamily;
+                record.ModelMetadata.Quant = targetQuant;
+                record.ModelMetadata.QuantMethod = normalizedMethod;
+                record.ModelMetadata.QuantBits = targetBits;
+                record.ServerMetadata.KvTypeK = targetKvK;
+                record.ServerMetadata.KvTypeV = targetKvV;
+                record.ServerMetadata.KvCacheQuant = targetKv;
+                record.ServerMetadata.ReasoningEffort = targetEffort;
+                record.ServerMetadata.ReasoningEffortSource = targetEffortSource;
+                record.ServerMetadata.ReasoningBudget = targetBudget;
+                record.ServerMetadata.ReasoningFormat = targetFormat;
+                record.ServerMetadata.ReasoningPreserve = targetPreserve;
+
+                var serialized = JsonSerializer.Serialize(record, WriteOptions);
+                var oldParentDir = Path.GetDirectoryName(path)!;
+
+                if (caseOnlyRename)
+                {
+                    // On Windows (case-insensitive NTFS), renaming Qwythos -> qwythos requires
+                    // staging through a distinct temporary directory/file name.
+                    var stageFile = Path.Combine(_archiveRoot, $".case-migrate-{Guid.NewGuid():N}.json");
+                    File.WriteAllText(stageFile, serialized, Encoding.UTF8);
+                    File.Delete(path);
+                    TryDeleteEmptyDirectory(oldParentDir);
+                    Directory.CreateDirectory(targetDirectory);
+                    File.Move(stageFile, newPath, overwrite: true);
+                    movedFiles++;
+                }
+                else
+                {
+                    Directory.CreateDirectory(targetDirectory);
+                    var tempPath = Path.Combine(targetDirectory, $".{Path.GetFileName(newPath)}.tmp-{Guid.NewGuid():N}");
+                    File.WriteAllText(tempPath, serialized, Encoding.UTF8);
+                    File.Move(tempPath, newPath, overwrite: true);
+                    if (isDifferentPath)
+                    {
+                        File.Delete(path);
+                        TryDeleteEmptyDirectory(oldParentDir);
+                        movedFiles++;
+                    }
+                }
+
+                writtenFiles++;
+            }
+            else if (isDifferentPath)
+            {
+                movedFiles++;
+            }
+
+            files.Add(new ArchiveIdentityMigrationFileResult
+            {
+                Path = path,
+                NewPath = newPath,
+                OldGroupKey = $"{oldFamily}__{oldQuant}",
+                NewGroupKey = targetGroupKey,
+                QuantMethod = normalizedMethod,
+                Changed = true,
+                Moved = isDifferentPath,
+                Written = options.Write,
+                BackupPath = backupPath
+            });
+        }
+
+        if (options.Write)
+        {
+            // On case-insensitive file systems (Windows NTFS), moving multiple files inside a
+            // directory whose name differs only by case (e.g. Qwythos-9B -> qwythos-9b) keeps
+            // the original folder casing until all files are out. Normalize casing explicitly.
+            var desiredDirs = files
+                .Where(f => f.Written && !string.IsNullOrWhiteSpace(f.NewPath))
+                .Select(f => Path.GetDirectoryName(f.NewPath!)!)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            foreach (var desired in desiredDirs)
+            {
+                NormalizeDirectoryCase(desired);
+            }
+        }
+
+        return new ArchiveIdentityMigrationResult
+        {
+            FilesScanned = scanned,
+            FilesChanged = changedFiles,
+            FilesMoved = movedFiles,
+            FilesWritten = writtenFiles,
+            BackupDirectory = options.BackupDirectory,
+            Files = files
+        };
     }
+
+    private static void NormalizeDirectoryCase(string desiredFullPath)
+    {
+        var parent = Path.GetDirectoryName(desiredFullPath);
+        var desiredName = Path.GetFileName(desiredFullPath);
+        if (string.IsNullOrWhiteSpace(parent) || string.IsNullOrWhiteSpace(desiredName) || !Directory.Exists(parent))
+        {
+            return;
+        }
+
+        var actualPath = Directory.EnumerateDirectories(parent)
+            .FirstOrDefault(dir => string.Equals(Path.GetFileName(dir), desiredName, StringComparison.OrdinalIgnoreCase));
+        if (actualPath is null || string.Equals(Path.GetFileName(actualPath), desiredName, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var stage = Path.Combine(parent, $".case-dir-{Guid.NewGuid():N}");
+        Directory.Move(actualPath, stage);
+        Directory.Move(stage, desiredFullPath);
+    }
+
+    private static double? EstimateQuantBits(string quant) => ModelIdentity.EstimateQuantBits(quant);
 
     private static void TryDeleteEmptyDirectory(string? directory)
     {

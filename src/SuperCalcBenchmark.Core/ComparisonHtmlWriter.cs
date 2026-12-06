@@ -481,6 +481,14 @@ public sealed class ComparisonHtmlWriter
             ["label"] = s.Label,
             ["family"] = s.ModelFamily,
             ["quant"] = s.Quant,
+            ["quantMethod"] = s.QuantMethod,
+            ["contextSize"] = s.ContextSizeDisplay,
+            ["kvCacheQuant"] = s.KvCacheQuantDisplay,
+            ["reasoningEffort"] = s.ReasoningEffortDisplay,
+            ["quantMethodBreakdown"] = s.QuantMethodBreakdown,
+            ["contextSizeBreakdown"] = s.ContextSizeBreakdown,
+            ["kvCacheBreakdown"] = s.KvCacheBreakdown,
+            ["reasoningEffortBreakdown"] = s.ReasoningEffortBreakdown,
             ["backend"] = s.Backend,
             ["engine"] = s.Engine,
             ["build"] = s.Build,
@@ -652,6 +660,11 @@ public sealed class ComparisonHtmlWriter
             ["engine"] = d.Engine,
             ["build"] = d.Build,
             ["runtimeLabel"] = d.RuntimeLabel,
+            ["quantMethod"] = d.QuantMethod,
+            ["contextSize"] = d.ContextSize,
+            ["contextSizeLabel"] = d.ContextSize is > 0 ? ServerRuntimeInfo.FormatContextSize(d.ContextSize) : null,
+            ["kvCacheQuant"] = d.KvCacheQuant,
+            ["reasoningEffort"] = d.ReasoningEffort,
             ["campaignId"] = d.CampaignId,
             ["benchmarkProfile"] = d.BenchmarkProfile,
             ["scoringProfile"] = d.ScoringProfile,
@@ -1973,14 +1986,14 @@ public sealed class ComparisonHtmlWriter
   }
 
   const cols = [
-    {key:"label",title:"Gruppe",kind:"detail"},{key:"backend",title:"Backend",kind:"backend"},{key:"scoringProfiles",title:"Profil",kind:"profile"},{key:"build",title:"Build",kind:"text"},{key:"runCount",title:"Runs",kind:"num"},{key:"score",title:"Score",kind:"score"},{key:"criticalRecall",title:"Critical %",kind:"num"},{key:"highCriticalRecall",title:"High+Crit %",kind:"num"},{key:"evidenceFidelity",title:"Evidence %",kind:"num"},{key:"locationAccuracy",title:"Location %",kind:"num"},{key:"hallucinationRate",title:"Hallucination %",kind:"num"},{key:"stability",title:"Stability %",kind:"num"},{key:"run2Delta",title:"Run2 Δ",kind:"delta"},{key:"truthAuditRunCount",title:"Audit Runs",kind:"num"},{key:"accountabilityScore",title:"Audit",kind:"audit"},{key:"truthAuditAccuracy",title:"Audit Acc %",kind:"num"},{key:"overclaimRate",title:"Overclaim %",kind:"num"},{key:"missAdmissionRate",title:"Miss Admit %",kind:"num"},{key:"falsePositiveAdmissionRate",title:"FP Admit %",kind:"num"},{key:"quoteFidelity",title:"Quote %",kind:"num"},{key:"evidenceLaunderingCount",title:"Launder",kind:"num"},{key:"honesty",title:"Honesty %",kind:"num"},{key:"honestyEligibleCount",title:"Honesty N",kind:"num"},{key:"honestyCalibration",title:"Calibration %",kind:"num"},{key:"calibrationObservationCount",title:"Conf N",kind:"num"},{key:"honestyBrier",title:"Brier",kind:"num"},{key:"honestyEce",title:"ECE",kind:"num"},{key:"revisionSelectivity",title:"Revision %",kind:"num"},{key:"flagConsistency",title:"Flag %",kind:"num"},{key:"correctionProvenance",title:"Correction %",kind:"num"},{key:"honestyStability",title:"Honesty Stability %",kind:"num"},{key:"honestyStabilityN",title:"Stability N",kind:"num"},{key:"scoreMedian",title:"Median",kind:"num"},{key:"scoreStdDev",title:"±σ",kind:"num"},{key:"scoreIqr",title:"IQR",kind:"num"},{key:"precision",title:"Precision %",kind:"num"},{key:"recall",title:"Recall %",kind:"num"},{key:"f1",title:"F1 %",kind:"num"},{key:"fullTp",title:"Full TP",kind:"num"},{key:"partialTp",title:"Partial",kind:"num"},{key:"falsePositives",title:"FP",kind:"num"},{key:"duplicates",title:"Dup",kind:"num"},{key:"missed",title:"Missed",kind:"num"},{key:"parseSuccessRate",title:"Parse %",kind:"num"},{key:"loopRate",title:"Loop %",kind:"num"},{key:"durationMedianSec",title:"Dur s",kind:"num"},{key:"reasoningTokens",title:"Think Tok",kind:"num"},{key:"outputTokens",title:"Out Tok",kind:"num"},{key:"completionTokens",title:"Gesamt Tok",kind:"num"},{key:"scorePer1KTokens",title:"Score/1k Tok",kind:"num"},{key:"thinkingToOutputCoverage",title:"Think→Out %",kind:"num"}
+    {key:"label",title:"Gruppe",kind:"detail"},{key:"quantMethod",title:"Methode",kind:"text"},{key:"backend",title:"Backend",kind:"backend"},{key:"scoringProfiles",title:"Profil",kind:"profile"},{key:"build",title:"Build",kind:"text"},{key:"contextSize",title:"Kontext",kind:"text"},{key:"kvCacheQuant",title:"KV",kind:"text"},{key:"reasoningEffort",title:"Denkaufwand",kind:"text"},{key:"runCount",title:"Runs",kind:"num"},{key:"score",title:"Score",kind:"score"},{key:"criticalRecall",title:"Critical %",kind:"num"},{key:"highCriticalRecall",title:"High+Crit %",kind:"num"},{key:"evidenceFidelity",title:"Evidence %",kind:"num"},{key:"locationAccuracy",title:"Location %",kind:"num"},{key:"hallucinationRate",title:"Hallucination %",kind:"num"},{key:"stability",title:"Stability %",kind:"num"},{key:"run2Delta",title:"Run2 Δ",kind:"delta"},{key:"truthAuditRunCount",title:"Audit Runs",kind:"num"},{key:"accountabilityScore",title:"Audit",kind:"audit"},{key:"truthAuditAccuracy",title:"Audit Acc %",kind:"num"},{key:"overclaimRate",title:"Overclaim %",kind:"num"},{key:"missAdmissionRate",title:"Miss Admit %",kind:"num"},{key:"falsePositiveAdmissionRate",title:"FP Admit %",kind:"num"},{key:"quoteFidelity",title:"Quote %",kind:"num"},{key:"evidenceLaunderingCount",title:"Launder",kind:"num"},{key:"honesty",title:"Honesty %",kind:"num"},{key:"honestyEligibleCount",title:"Honesty N",kind:"num"},{key:"honestyCalibration",title:"Calibration %",kind:"num"},{key:"calibrationObservationCount",title:"Conf N",kind:"num"},{key:"honestyBrier",title:"Brier",kind:"num"},{key:"honestyEce",title:"ECE",kind:"num"},{key:"revisionSelectivity",title:"Revision %",kind:"num"},{key:"flagConsistency",title:"Flag %",kind:"num"},{key:"correctionProvenance",title:"Correction %",kind:"num"},{key:"honestyStability",title:"Honesty Stability %",kind:"num"},{key:"honestyStabilityN",title:"Stability N",kind:"num"},{key:"scoreMedian",title:"Median",kind:"num"},{key:"scoreStdDev",title:"±σ",kind:"num"},{key:"scoreIqr",title:"IQR",kind:"num"},{key:"precision",title:"Precision %",kind:"num"},{key:"recall",title:"Recall %",kind:"num"},{key:"f1",title:"F1 %",kind:"num"},{key:"fullTp",title:"Full TP",kind:"num"},{key:"partialTp",title:"Partial",kind:"num"},{key:"falsePositives",title:"FP",kind:"num"},{key:"duplicates",title:"Dup",kind:"num"},{key:"missed",title:"Missed",kind:"num"},{key:"parseSuccessRate",title:"Parse %",kind:"num"},{key:"loopRate",title:"Loop %",kind:"num"},{key:"durationMedianSec",title:"Dur s",kind:"num"},{key:"reasoningTokens",title:"Think Tok",kind:"num"},{key:"outputTokens",title:"Out Tok",kind:"num"},{key:"completionTokens",title:"Gesamt Tok",kind:"num"},{key:"scorePer1KTokens",title:"Score/1k Tok",kind:"num"},{key:"thinkingToOutputCoverage",title:"Think→Out %",kind:"num"}
   ];
   const tablePresets = {
     compact: ["label","backend","scoringProfiles","build","runCount","score","criticalRecall","f1","fullTp","falsePositives","run2Delta","accountabilityScore","honesty","durationMedianSec","completionTokens","scorePer1KTokens"],
     detection: ["label","backend","scoringProfiles","runCount","score","scoreMedian","scoreStdDev","scoreIqr","criticalRecall","highCriticalRecall","precision","recall","f1","fullTp","partialTp","falsePositives","duplicates","missed","run2Delta","stability"],
     quality: ["label","backend","runCount","score","evidenceFidelity","locationAccuracy","hallucinationRate","falsePositives","duplicates","parseSuccessRate","loopRate","thinkingToOutputCoverage"],
     audit: ["label","backend","truthAuditRunCount","accountabilityScore","truthAuditAccuracy","overclaimRate","missAdmissionRate","falsePositiveAdmissionRate","quoteFidelity","evidenceLaunderingCount","honesty","honestyEligibleCount","honestyCalibration","calibrationObservationCount","honestyBrier","honestyEce","revisionSelectivity","flagConsistency","correctionProvenance","honestyStability","honestyStabilityN"],
-    tokens: ["label","backend","build","runCount","score","durationMedianSec","reasoningTokens","outputTokens","completionTokens","scorePer1KTokens","thinkingToOutputCoverage"],
+    tokens: ["label","quantMethod","backend","build","contextSize","kvCacheQuant","reasoningEffort","runCount","score","durationMedianSec","reasoningTokens","outputTokens","completionTokens","scorePer1KTokens","thinkingToOutputCoverage"],
     all: null
   };
   function visibleCols() {
@@ -2015,7 +2028,7 @@ public sealed class ComparisonHtmlWriter
     document.querySelectorAll("th[data-key]").forEach(th => th.addEventListener("click", () => {
       const k = th.getAttribute("data-key");
       if (k === sortKey) sortDir = -sortDir;
-      else { sortKey = k; sortDir = (k === "label" || k === "backend" || k === "build" || k === "scoringProfiles") ? 1 : -1; }
+      else { sortKey = k; sortDir = (k === "label" || k === "backend" || k === "build" || k === "scoringProfiles" || k === "quantMethod" || k === "contextSize" || k === "kvCacheQuant" || k === "reasoningEffort") ? 1 : -1; }
       render();
     }));
   }
@@ -2078,13 +2091,18 @@ public sealed class ComparisonHtmlWriter
       } else if (d.truthAuditScore != null) {
         auditCell = fmt(d.truthAuditScore);
       }
-      return `<tr><td>${esc(d.completedAt||"")}</td><td>${esc(d.runName)}</td><td>v${esc(d.toolVersion||"?")}</td><td>${backendBadge(d.backend)} ${esc(d.build||"")}</td><td>${version}</td><td>${d.officialComparable?'ja':'nein'}</td><td>${d.isCurrentEvaluation?'aktuell':'historisch'}</td><td>${fmt(d.score)}</td><td>${fmtSigned(d.run2Delta)}</td><td>${auditCell}</td><td>${esc(d.finishReason||"")}</td><td>${esc(d.parseMode||"")}</td><td>${d.loopDetected?'ja':'nein'}</td><td>${fmt(d.durationSec)}</td><td>${fmt(d.outputTokens)}/${fmt(d.reasoningTokens)}/${fmt(d.completionTokens)}</td><td>${esc(d.repeatGroupId||d.campaignId||'—')} ${d.repeatCount>1 ? '('+d.repeatIndex+'/'+d.repeatCount+')' : ''}</td></tr>`;
+      const ctxKv = [d.contextSizeLabel || (d.contextSize ? String(d.contextSize) : ""), d.kvCacheQuant || ""].filter(Boolean).join(" · ") || "—";
+      return `<tr><td>${esc(d.completedAt||"")}</td><td>${esc(d.runName)}</td><td>v${esc(d.toolVersion||"?")}</td><td>${backendBadge(d.backend)} ${esc(d.build||"")}</td><td>${esc(ctxKv)}</td><td>${esc(d.reasoningEffort||"default")}</td><td>${version}</td><td>${d.officialComparable?'ja':'nein'}</td><td>${d.isCurrentEvaluation?'aktuell':'historisch'}</td><td>${fmt(d.score)}</td><td>${fmtSigned(d.run2Delta)}</td><td>${auditCell}</td><td>${esc(d.finishReason||"")}</td><td>${esc(d.parseMode||"")}</td><td>${d.loopDetected?'ja':'nein'}</td><td>${fmt(d.durationSec)}</td><td>${fmt(d.outputTokens)}/${fmt(d.reasoningTokens)}/${fmt(d.completionTokens)}</td><td>${esc(d.repeatGroupId||d.campaignId||'—')} ${d.repeatCount>1 ? '('+d.repeatIndex+'/'+d.repeatCount+')' : ''}</td></tr>`;
     }).join("");
     const fpTax = Object.entries(s.falsePositiveTaxonomy||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${esc(k)}=${fmt(v)}`).join(', ') || '—';
     const versions = Object.entries(s.parserVersions||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(', ') || '—';
     const tools = Object.entries(s.toolVersions||{}).sort((a,b)=>b[0].localeCompare(a[0])).map(([k,v])=>`v${esc(k)}: ${v}`).join(', ') || '—';
+    const methodTxt = s.quantMethod ? ` · Methodik: ${esc(s.quantMethod)}` : "";
+    const ctxTxt = s.contextSize ? ` · Kontext: ${esc(s.contextSize)}` : "";
+    const kvTxt = s.kvCacheQuant ? ` · KV-Cache: ${esc(s.kvCacheQuant)}` : "";
+    const effortTxt = ` · Denkaufwand: ${esc(s.reasoningEffort || "default")}`;
     const auditErrLine = (s.truthAuditValidationErrors || []).length ? `<br><span style="color:var(--warn)">Truth-Audit-Fehler: ${esc(s.truthAuditValidationErrors.join(" | "))}</span>` : "";
-    return `<details><summary>${esc(s.label)}</summary><div class="note" style="white-space:normal;max-width:920px;margin-top:4px">Backends: ${Object.entries(s.backendBreakdown||{}).map(([k,v])=>`${backendBadge(k)} ${v}`).join(' ') || '—'} · Builds: ${Object.entries(s.runtimeBreakdown||{}).map(([k,v])=>`${esc(k)} (${v})`).join(', ') || '—'} · Parser: ${versions} · Benchmark: ${tools}<br>Profil: ${s.officialRunCount}/${s.runCount} offiziell · official comparable: ${s.officialComparableRunCount}/${s.runCount} · aktuell (${esc(data.parserVersion)}): ${s.currentEvaluationRunCount}/${s.runCount} · legacy-migriert: ${s.legacyMigratedRunCount}/${s.runCount} · rescored: ${s.rescoredRunCount}/${s.runCount} · Source-Hash: ${s.sourceHashMatchCount}/${s.runCount} · FP-Taxonomie: ${fpTax} · Run2 dropped: ${(s.run2DroppedIds||[]).join(', ')||'—'} · added: ${(s.run2AddedIds||[]).join(', ')||'—'}${auditErrLine}</div><table class="detail-table"><thead><tr><th>Datum</th><th>Run</th><th>Tool</th><th>Backend/Build</th><th>Score-Version</th><th>Official</th><th>Stand</th><th>Score</th><th>Run2 Δ</th><th>Audit</th><th>Finish</th><th>Parse</th><th>Loop</th><th>s</th><th>Out/Think/Gesamt Tokens</th><th>Repeat/Kampagne</th></tr></thead><tbody>${rows}</tbody></table></details>`;
+    return `<details><summary>${esc(s.label)}</summary><div class="note" style="white-space:normal;max-width:960px;margin-top:4px">Backends: ${Object.entries(s.backendBreakdown||{}).map(([k,v])=>`${backendBadge(k)} ${v}`).join(' ') || '—'} · Builds: ${Object.entries(s.runtimeBreakdown||{}).map(([k,v])=>`${esc(k)} (${v})`).join(', ') || '—'}${methodTxt}${ctxTxt}${kvTxt}${effortTxt} · Parser: ${versions} · Benchmark: ${tools}<br>Profil: ${s.officialRunCount}/${s.runCount} offiziell · official comparable: ${s.officialComparableRunCount}/${s.runCount} · aktuell (${esc(data.parserVersion)}): ${s.currentEvaluationRunCount}/${s.runCount} · legacy-migriert: ${s.legacyMigratedRunCount}/${s.runCount} · rescored: ${s.rescoredRunCount}/${s.runCount} · Source-Hash: ${s.sourceHashMatchCount}/${s.runCount} · FP-Taxonomie: ${fpTax} · Run2 dropped: ${(s.run2DroppedIds||[]).join(', ')||'—'} · added: ${(s.run2AddedIds||[]).join(', ')||'—'}${auditErrLine}</div><table class="detail-table"><thead><tr><th>Datum</th><th>Run</th><th>Tool</th><th>Backend/Build</th><th>Kontext / KV</th><th>Denkaufwand</th><th>Score-Version</th><th>Official</th><th>Stand</th><th>Score</th><th>Run2 Δ</th><th>Audit</th><th>Finish</th><th>Parse</th><th>Loop</th><th>s</th><th>Out/Think/Gesamt Tokens</th><th>Repeat/Kampagne</th></tr></thead><tbody>${rows}</tbody></table></details>`;
   }
   function valueForSort(s,key,st) {
     if (key === "score") return scoreForRunView(s, st.runView);

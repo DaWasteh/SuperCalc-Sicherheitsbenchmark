@@ -79,19 +79,40 @@ public partial class MainWindow : Window
 
     private static readonly string[] ProtectedBenchmarkDataDirectories = ["archive", "artifacts", "results"];
 
-    // Live-streaming UI state. Tokens arrive via IProgress and are appended to these
-    // text boxes in real time. _activeLivePanel points at whichever run is currently
-    // streaming (Run 1, then Run 2, then the automatic Run 3 truth audit).
+    // Live-streaming UI state. Worker threads push deltas straight into a lock-protected
+    // bounded tail buffer (never posting a Dispatcher operation per token); a 180 ms
+    // DispatcherTimer flushes batches to WPF controls so fast/looping streams stay smooth.
+    private const int MaxLivePreviewChars = 96_000;
+    private const int MaxCompletedPreviewChars = 250_000;
+    private const int MaxProgressLogChars = 250_000;
+
+    private readonly object _liveBufferGate = new();
+    private readonly StringBuilder _liveReasoningTail = new();
+    private readonly StringBuilder _liveContentTail = new();
+    private long _liveReasoningChars;
+    private long _liveContentChars;
+    private bool _liveReasoningDirty;
+    private bool _liveContentDirty;
+    private bool _liveAttemptResetPending;
+    private string? _livePendingStatusText;
+    private bool _livePendingStatusWarning;
+    private readonly List<string> _livePendingLogs = [];
+    private readonly System.Windows.Threading.DispatcherTimer _liveFlushTimer;
     private StackPanel? _activeLivePanel;
     private TextBox? _liveReasoningBox;
     private TextBox? _liveContentBox;
     private TextBlock? _liveStatusBlock;
-    private int _liveReasoningChars;
-    private int _liveContentChars;
+    private long _liveStatusLastRamTickMs;
+    private double _liveCachedWorkingSetMb;
 
     public MainWindow()
     {
         InitializeComponent();
+        _liveFlushTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(180)
+        };
+        _liveFlushTimer.Tick += (_, _) => FlushLiveStreamBuffers();
         _paths = BenchmarkPathResolver.Resolve();
         _repositoryRoot = _paths.AssetRoot;
         // Selecting the profile fires SelectionChanged, which rebuilds the comparison and
@@ -828,9 +849,10 @@ public partial class MainWindow : Window
 
                 var runner = new BenchmarkRunner();
 
-                // IProgress created on the UI thread → Report() callbacks are marshalled
-                // back to the UI thread automatically, so we can touch controls directly.
-                var streamProgress = new Progress<ChatStreamDelta>(OnStreamDelta);
+                // Direct IProgress implementation pushes chunks into the bounded tail buffer on
+                // the worker thread without marshalling a WPF Dispatcher work item per token.
+                var streamProgress = CreateThrottledStreamProgress();
+                App.Diagnostics?.SetActiveContext($"single run: {model} pass {pass}/{totalPasses} Run 1");
 
                 // Prepare the live view for Run 1 before the first token arrives.
                 BeginLiveRun(Run1RawPanel, "Run 1 — Blind Analysis", runNumber: 1);
@@ -906,6 +928,8 @@ public partial class MainWindow : Window
             _benchmarkCancellation = null;
             DisposeManualStopTokens();
             _activeRunNumber = 0;
+            StopLiveFlushTimer();
+            App.Diagnostics?.SetActiveContext("idle");
             _stopAfterCurrentPassRequested = false;
             RepeatCountTextBox.Text = totalPasses.ToString();
             SetBusy(false, benchmarkRunning: false);
@@ -1100,6 +1124,8 @@ public partial class MainWindow : Window
             Timeout = TimeSpan.FromSeconds(timeoutSeconds),
             SkipResponseFormat = SkipResponseFormatCheckBox.IsChecked == true,
             DisableThinking = DisableThinkingCheckBox.IsChecked == true,
+            AbortOnReasoningLoop = AbortOnReasoningLoopCheckBox.IsChecked != false,
+            ReasoningEffort = SelectedReasoningEffort,
             WithTruthAudit = true,
             TruthAuditRepeatMode = "always",
             TruthAuditSource = "best",
@@ -1114,18 +1140,85 @@ public partial class MainWindow : Window
     private string SelectedScoringProfile =>
         ScoringProfileComboBox?.SelectedItem as string ?? ScoringProfiles.DefaultName;
 
+    private string? SelectedReasoningEffort =>
+        (ReasoningEffortComboBox?.SelectedItem as ComboBoxItem)?.Content as string;
+
+    private void VerboseDebugCheckBox_Changed(object sender, RoutedEventArgs e)
+    {
+        if (App.Diagnostics is not null)
+        {
+            App.Diagnostics.VerboseEnabled = VerboseDebugCheckBox.IsChecked == true;
+            App.Diagnostics.Info($"Verbose debug logging set to {App.Diagnostics.VerboseEnabled}.");
+        }
+    }
+
+    private void OpenLogsButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dir = App.Diagnostics?.LogsDirectory ?? Path.Combine(_paths.DataRoot, "Logs");
+        Directory.CreateDirectory(dir);
+        OpenPath(dir);
+    }
+
+    private void ExportDebugSnapshotButton_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var extra = $"Model={ModelComboBox.SelectedItem ?? "-"}\nActiveRun={_activeRunNumber}\nLiveReasoningChars={_liveReasoningChars}\nLiveContentChars={_liveContentChars}\nLastOutputDir={_lastResult?.OutputDirectory ?? "-"}";
+            var path = App.Diagnostics?.WriteDebugSnapshot(extra)
+                       ?? new AppDiagnosticsLog(appVersion: ReleaseUpdater.GetCurrentVersion().ToString(3)).WriteDebugSnapshot(extra);
+            AppendLog($"Debug-Snapshot gespeichert: {path}");
+            StatusTextBlock.Text = "Debug-Snapshot gespeichert: " + Path.GetFileName(path);
+            OpenPath(path);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "Debug-Snapshot konnte nicht erstellt werden:\n\n" + ex.Message, "Debug", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private void ScoringProfileComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
         => ComparisonFilter_Changed(sender, e);
 
     // ---- Live streaming + per-run rendering ---------------------------------
 
+    private IProgress<ChatStreamDelta> CreateThrottledStreamProgress()
+        => new DirectProgress<ChatStreamDelta>(EnqueueStreamDelta);
+
+    private sealed class DirectProgress<T>(Action<T> handler) : IProgress<T>
+    {
+        public void Report(T value) => handler(value);
+    }
+
+    private void StopLiveFlushTimer()
+    {
+        _liveFlushTimer.Stop();
+        FlushLiveStreamBuffers();
+    }
+
+    private void ResetLiveBuffers()
+    {
+        lock (_liveBufferGate)
+        {
+            _liveReasoningTail.Clear();
+            _liveContentTail.Clear();
+            _liveReasoningChars = 0;
+            _liveContentChars = 0;
+            _liveReasoningDirty = false;
+            _liveContentDirty = false;
+            _liveAttemptResetPending = false;
+            _livePendingStatusText = null;
+            _livePendingStatusWarning = false;
+            _livePendingLogs.Clear();
+        }
+    }
+
     private void BeginLiveRun(StackPanel panel, string runLabel, int runNumber)
     {
         _activeLivePanel = panel;
         _activeRunNumber = runNumber;
-        _liveReasoningChars = 0;
-        _liveContentChars = 0;
+        ResetLiveBuffers();
         SetManualAbortButtons(run1Enabled: runNumber == 1, run2Enabled: runNumber == 2, run3Enabled: runNumber == 3);
+        App.Diagnostics?.Debug($"BeginLiveRun: {runLabel} (run {runNumber})");
 
         panel.Children.Clear();
 
@@ -1144,18 +1237,23 @@ public partial class MainWindow : Window
 
         panel.Children.Add(new Expander
         {
-            Header = "LIVE Thinking (reasoning_content)",
+            Header = "LIVE Thinking (reasoning_content · max. 96k Zeichen Vorschau, vollständig auf Platte)",
             IsExpanded = true,
             Margin = new Thickness(0, 4, 0, 0),
             Content = _liveReasoningBox
         });
         panel.Children.Add(new Expander
         {
-            Header = "LIVE Output (message.content)",
+            Header = "LIVE Output (message.content · max. 96k Zeichen Vorschau, vollständig auf Platte)",
             IsExpanded = true,
             Margin = new Thickness(0, 6, 0, 0),
             Content = _liveContentBox
         });
+
+        if (!_liveFlushTimer.IsEnabled)
+        {
+            _liveFlushTimer.Start();
+        }
     }
 
     private static TextBox CreateLiveBox()
@@ -1163,6 +1261,7 @@ public partial class MainWindow : Window
         var textBox = new TextBox
         {
             IsReadOnly = true,
+            IsUndoEnabled = false,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
             FontFamily = new FontFamily("Consolas"),
@@ -1178,66 +1277,198 @@ public partial class MainWindow : Window
         return textBox;
     }
 
-    private void OnStreamDelta(ChatStreamDelta delta)
+    private void EnqueueStreamDelta(ChatStreamDelta delta)
     {
-        switch (delta.Kind)
+        lock (_liveBufferGate)
         {
-            case ChatStreamDeltaKind.AttemptStart:
-                // A new (possibly retried) attempt began. Clear live buffers so tokens
-                // from a failed attempt don't bleed into the next one.
-                _liveReasoningChars = 0;
-                _liveContentChars = 0;
-                if (_liveReasoningBox is not null) _liveReasoningBox.Clear();
-                if (_liveContentBox is not null) _liveContentBox.Clear();
-                if (_liveStatusBlock is not null)
-                {
+            switch (delta.Kind)
+            {
+                case ChatStreamDeltaKind.AttemptStart:
+                    _liveReasoningTail.Clear();
+                    _liveContentTail.Clear();
+                    _liveReasoningChars = 0;
+                    _liveContentChars = 0;
+                    _liveReasoningDirty = true;
+                    _liveContentDirty = true;
+                    _liveAttemptResetPending = true;
                     var attemptNo = delta.AttemptIndex + 1;
-                    _liveStatusBlock.Text = delta.AttemptCount > 1
-                        ? $"Versuch {attemptNo}/{delta.AttemptCount} ({delta.AttemptLabel}) — streamt..."
-                        : $"Streamt... ({delta.AttemptLabel})";
-                    _liveStatusBlock.SetResourceReference(TextBlock.ForegroundProperty, InfoTextBrushKey);
-                }
-                break;
+                    _livePendingStatusText = delta.AttemptCount > 1
+                        ? $"Versuch {attemptNo}/{delta.AttemptCount} ({delta.AttemptLabel}) — streamt live auf Platte..."
+                        : $"Streamt live auf Platte... ({delta.AttemptLabel})";
+                    _livePendingStatusWarning = false;
+                    App.Diagnostics?.Debug($"Stream attempt start: {attemptNo}/{delta.AttemptCount} ({delta.AttemptLabel})");
+                    break;
 
-            case ChatStreamDeltaKind.Reasoning:
-                if (_liveReasoningBox is not null)
-                {
-                    _liveReasoningBox.AppendText(delta.Text);
-                    _liveReasoningBox.ScrollToEnd();
-                }
-                _liveReasoningChars += delta.Text.Length;
-                UpdateLiveStatusCounts();
-                break;
+                case ChatStreamDeltaKind.Reasoning:
+                    AppendBoundedTail(_liveReasoningTail, delta.Text, MaxLivePreviewChars);
+                    _liveReasoningChars += delta.Text.Length;
+                    _liveReasoningDirty = true;
+                    break;
 
-            case ChatStreamDeltaKind.Content:
-                if (_liveContentBox is not null)
-                {
-                    _liveContentBox.AppendText(delta.Text);
-                    _liveContentBox.ScrollToEnd();
-                }
-                _liveContentChars += delta.Text.Length;
-                UpdateLiveStatusCounts();
-                break;
+                case ChatStreamDeltaKind.Content:
+                    AppendBoundedTail(_liveContentTail, delta.Text, MaxLivePreviewChars);
+                    _liveContentChars += delta.Text.Length;
+                    _liveContentDirty = true;
+                    break;
 
-            case ChatStreamDeltaKind.LoopDetected:
-                if (_liveStatusBlock is not null)
-                {
-                    _liveStatusBlock.Text = "Loop erkannt — Anfrage wird abgebrochen. " + delta.Text;
-                    _liveStatusBlock.SetResourceReference(TextBlock.ForegroundProperty, WarningTextBrushKey);
-                }
-                AppendLog("Loop erkannt; Streaming-Anfrage wird abgebrochen: " + delta.Text);
-                break;
+                case ChatStreamDeltaKind.LoopDetected:
+                    _livePendingStatusText = "Schutz ausgelöst — Anfrage wird gestoppt: " + delta.Text;
+                    _livePendingStatusWarning = true;
+                    _livePendingLogs.Add("Stream-Schutz ausgelöst; Anfrage wird abgebrochen: " + delta.Text);
+                    App.Diagnostics?.Warn($"Stream guard triggered (Run {_activeRunNumber}): {delta.Text}");
+                    break;
+            }
         }
     }
 
-    private void UpdateLiveStatusCounts()
+    private static void AppendBoundedTail(StringBuilder tail, string piece, int maxChars)
     {
-        if (_liveStatusBlock is null)
+        if (string.IsNullOrEmpty(piece))
         {
             return;
         }
 
-        _liveStatusBlock.Text = "Streamt... exakte Tokenzahlen werden nach Abschluss mit dem Modell-Tokenizer ermittelt.";
+        if (piece.Length >= maxChars)
+        {
+            tail.Clear();
+            tail.Append(piece, piece.Length - maxChars, maxChars);
+            return;
+        }
+
+        tail.Append(piece);
+        var excess = tail.Length - maxChars;
+        if (excess > 0)
+        {
+            // Trim slightly more than strictly required so we do not shift on every single token.
+            var drop = Math.Min(tail.Length, excess + Math.Min(8_192, maxChars / 8));
+            tail.Remove(0, drop);
+        }
+    }
+
+    private void FlushLiveStreamBuffers()
+    {
+        string? reasoningSnapshot = null;
+        string? contentSnapshot = null;
+        long reasoningTotal;
+        long contentTotal;
+        string? statusText;
+        bool statusWarning;
+        bool resetPending;
+        List<string>? logs = null;
+
+        lock (_liveBufferGate)
+        {
+            if (!_liveReasoningDirty && !_liveContentDirty && !_liveAttemptResetPending && _livePendingStatusText is null && _livePendingLogs.Count == 0)
+            {
+                return;
+            }
+
+            reasoningTotal = _liveReasoningChars;
+            contentTotal = _liveContentChars;
+            resetPending = _liveAttemptResetPending;
+            _liveAttemptResetPending = false;
+            statusText = _livePendingStatusText;
+            statusWarning = _livePendingStatusWarning;
+            _livePendingStatusText = null;
+
+            if (_liveReasoningDirty)
+            {
+                reasoningSnapshot = FormatBoundedPreview(_liveReasoningTail.ToString(), reasoningTotal);
+                _liveReasoningDirty = false;
+            }
+
+            if (_liveContentDirty)
+            {
+                contentSnapshot = FormatBoundedPreview(_liveContentTail.ToString(), contentTotal);
+                _liveContentDirty = false;
+            }
+
+            if (_livePendingLogs.Count > 0)
+            {
+                logs = new List<string>(_livePendingLogs);
+                _livePendingLogs.Clear();
+            }
+        }
+
+        if (logs is not null)
+        {
+            foreach (var entry in logs)
+            {
+                AppendLog(entry);
+            }
+        }
+
+        if (resetPending)
+        {
+            _liveReasoningBox?.Clear();
+            _liveContentBox?.Clear();
+        }
+
+        if (reasoningSnapshot is not null && _liveReasoningBox is not null)
+        {
+            UpdateTextBoxPreservingScroll(_liveReasoningBox, reasoningSnapshot);
+        }
+
+        if (contentSnapshot is not null && _liveContentBox is not null)
+        {
+            UpdateTextBoxPreservingScroll(_liveContentBox, contentSnapshot);
+        }
+
+        if (_liveStatusBlock is not null)
+        {
+            if (statusText is not null)
+            {
+                _liveStatusBlock.Text = statusText;
+                _liveStatusBlock.SetResourceReference(TextBlock.ForegroundProperty, statusWarning ? WarningTextBrushKey : InfoTextBrushKey);
+            }
+            else if (reasoningTotal > 0 || contentTotal > 0)
+            {
+                var nowMs = Environment.TickCount64;
+                if (nowMs - _liveStatusLastRamTickMs >= 2000)
+                {
+                    _liveStatusLastRamTickMs = nowMs;
+                    try
+                    {
+                        using var proc = Process.GetCurrentProcess();
+                        _liveCachedWorkingSetMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+                    }
+                    catch
+                    {
+                        // Ignore transient telemetry failures.
+                    }
+                }
+
+                var ramNote = _liveCachedWorkingSetMb > 0 ? $" · App-RAM {_liveCachedWorkingSetMb:0} MB" : string.Empty;
+                _liveStatusBlock.Text = $"Streamt live auf Platte... Thinking: {reasoningTotal:N0} Zeichen · Output: {contentTotal:N0} Zeichen{ramNote} (exakte Tokens nach Abschluss).";
+            }
+        }
+    }
+
+    private static string FormatBoundedPreview(string tail, long totalChars)
+    {
+        var omitted = totalChars - tail.Length;
+        if (omitted <= 0)
+        {
+            return tail;
+        }
+
+        return $"[... ältere {omitted:N0} Zeichen in der Live-Vorschau ausgeblendet — vollständig auf Platte gespeichert ...]{Environment.NewLine}{Environment.NewLine}{tail}";
+    }
+
+    private static void UpdateTextBoxPreservingScroll(TextBox box, string text)
+    {
+        var wasNearBottom = box.ExtentHeight <= box.ViewportHeight + 24
+                            || (box.VerticalOffset + box.ViewportHeight >= box.ExtentHeight - 48);
+        var previousOffset = box.VerticalOffset;
+        box.Text = text;
+        if (wasNearBottom)
+        {
+            box.ScrollToEnd();
+        }
+        else
+        {
+            box.ScrollToVerticalOffset(previousOffset);
+        }
     }
 
     private void OnRunCompleted(BenchmarkRunArtifacts artifacts)
@@ -1294,6 +1525,7 @@ public partial class MainWindow : Window
                 Run3AuditGrid.ItemsSource = artifacts.TruthAudit?.Items;
                 PopulateRawOutputPanel(Run3RawPanel, artifacts);
                 _activeRunNumber = 0;
+                StopLiveFlushTimer();
                 AbortRun3Button.IsEnabled = false;
                 AppendLoopWarnings(artifacts);
             }
@@ -1746,8 +1978,12 @@ public partial class MainWindow : Window
         public string GroupKey { get; init; } = string.Empty;
         public string ModelFamily { get; set; } = string.Empty;
         public string Quant { get; set; } = string.Empty;
+        public string QuantMethodDisplay { get; init; } = "—";
         public string BackendDisplay { get; init; } = string.Empty;
         public string BuildDisplay { get; init; } = string.Empty;
+        public string ContextDisplay { get; init; } = "—";
+        public string KvCacheDisplay { get; init; } = "—";
+        public string ReasoningEffortDisplay { get; init; } = "default";
         public int RunCount { get; init; }
         public string CurrentDisplay { get; init; } = string.Empty;
         public double ScorePercent { get; init; }
@@ -1784,10 +2020,14 @@ public partial class MainWindow : Window
             GroupKey = series.GroupKey,
             ModelFamily = series.ModelFamily,
             Quant = series.Quant,
+            QuantMethodDisplay = string.IsNullOrWhiteSpace(series.QuantMethod) ? "—" : series.QuantMethod,
             BackendDisplay = string.Equals(series.Backend, "mixed", StringComparison.OrdinalIgnoreCase)
                 ? string.Join(", ", series.BackendBreakdown.OrderByDescending(kvp => kvp.Value).Select(kvp => $"{RuntimeKeys.DisplayBackend(kvp.Key)} {kvp.Value}"))
                 : RuntimeKeys.DisplayBackend(series.Backend),
             BuildDisplay = series.Build ?? (series.RuntimeBreakdown.Count > 1 ? $"{series.RuntimeBreakdown.Count} Builds" : "—"),
+            ContextDisplay = string.IsNullOrWhiteSpace(series.ContextSizeDisplay) ? "—" : series.ContextSizeDisplay,
+            KvCacheDisplay = string.IsNullOrWhiteSpace(series.KvCacheQuantDisplay) ? "—" : series.KvCacheQuantDisplay,
+            ReasoningEffortDisplay = string.IsNullOrWhiteSpace(series.ReasoningEffortDisplay) ? "default" : series.ReasoningEffortDisplay,
             RunCount = series.RunCount,
             CurrentDisplay = $"{series.CurrentEvaluationRunCount}/{series.RunCount}",
             ScorePercent = series.ScorePercent,
@@ -1830,8 +2070,8 @@ public partial class MainWindow : Window
         _liveReasoningBox = null;
         _liveContentBox = null;
         _liveStatusBlock = null;
-        _liveReasoningChars = 0;
-        _liveContentChars = 0;
+        _liveFlushTimer.Stop();
+        ResetLiveBuffers();
         _activeRunNumber = 0;
         SetManualAbortButtons(run1Enabled: false, run2Enabled: false);
         Run1ScoreTextBlock.Text = "Läuft...";
@@ -1922,8 +2162,8 @@ public partial class MainWindow : Window
 
     private void AppendLoopWarnings(BenchmarkRunArtifacts artifacts)
     {
-        var responseLoop = OutputLoopDetector.Analyze(artifacts.Response);
-        var reasoningLoop = OutputLoopDetector.Analyze(artifacts.ReasoningContent);
+        var responseLoop = artifacts.ResponseLoopDiagnostics ?? OutputLoopDetector.AnalyzeStreamingWindow(artifacts.Response, 128_000);
+        var reasoningLoop = artifacts.ReasoningLoopDiagnostics ?? OutputLoopDetector.AnalyzeStreamingWindow(artifacts.ReasoningContent, 128_000);
         if (responseLoop.HasSuspectedLoop)
         {
             AppendLog($"WARNUNG {artifacts.RunName}: möglicher Loop im finalen Output — {responseLoop.Summary}");
@@ -1985,41 +2225,56 @@ public partial class MainWindow : Window
     {
         panel.Children.Clear();
         panel.Children.Add(CreateDiagnosticsBlock(artifacts));
+
+        var prefix = artifacts.RunName.Equals("Run 2", StringComparison.OrdinalIgnoreCase) ? "run2"
+            : artifacts.RunName.Equals("Run 3", StringComparison.OrdinalIgnoreCase) ? "run3"
+            : "run1";
+        string? ResolveFile(string? explicitName, string fallbackName)
+            => string.IsNullOrWhiteSpace(artifacts.OutputDirectory)
+                ? null
+                : Path.Combine(artifacts.OutputDirectory, string.IsNullOrWhiteSpace(explicitName) ? fallbackName : explicitName);
+
+        var rawChars = artifacts.RawResponseChars > 0 ? artifacts.RawResponseChars : artifacts.RawResponse.Length;
         panel.Children.Add(CreateTextExpander(
-            "Gesendeter Request JSON (System + User + Parameter)",
+            $"Gesendeter Request JSON ({artifacts.RequestJson.Length:N0} chars)",
             artifacts.RequestJson,
             RequestTextBrushKey,
             FontStyles.Normal,
             isExpanded: false,
-            backgroundBrushKey: RequestBackgroundBrushKey));
+            backgroundBrushKey: RequestBackgroundBrushKey,
+            filePath: ResolveFile(null, $"{prefix}_request.json")));
         panel.Children.Add(CreateTextExpander(
-            "User-Prompt aus dem Programm",
+            $"User-Prompt aus dem Programm ({artifacts.Prompt.Length:N0} chars)",
             artifacts.Prompt,
             TextPrimaryBrushKey,
             FontStyles.Normal,
             isExpanded: false,
-            backgroundBrushKey: CodeBackgroundBrushKey));
+            backgroundBrushKey: CodeBackgroundBrushKey,
+            filePath: ResolveFile(null, $"{prefix}_prompt.txt")));
         panel.Children.Add(CreateTextExpander(
-            $"assistant message.content — OUTPUT ({FormatTokens(artifacts.ResponseTokens)})",
+            $"assistant message.content — OUTPUT ({FormatTokens(artifacts.ResponseTokens)}, {artifacts.Response.Length:N0} chars)",
             artifacts.Response,
             OutputTextBrushKey,
             FontStyles.Normal,
             isExpanded: true,
-            backgroundBrushKey: OutputBackgroundBrushKey));
+            backgroundBrushKey: OutputBackgroundBrushKey,
+            filePath: ResolveFile(artifacts.ResponseFile, $"{prefix}_response.txt")));
         panel.Children.Add(CreateTextExpander(
-            $"assistant message.reasoning_content — THINKING ({FormatTokens(artifacts.ReasoningTokens)})",
+            $"assistant message.reasoning_content — THINKING ({FormatTokens(artifacts.ReasoningTokens)}, {artifacts.ReasoningContent.Length:N0} chars)",
             artifacts.ReasoningContent,
             ReasoningTextBrushKey,
             FontStyles.Italic,
             isExpanded: false,
-            backgroundBrushKey: ReasoningBackgroundBrushKey));
+            backgroundBrushKey: ReasoningBackgroundBrushKey,
+            filePath: ResolveFile(artifacts.ReasoningFile, $"{prefix}_reasoning.txt")));
         panel.Children.Add(CreateTextExpander(
-            $"Raw API response, unverändert ({artifacts.RawResponse.Length:N0} chars)",
+            $"Raw API response, unverändert ({rawChars:N0} chars · Datei auf Platte)",
             artifacts.RawResponse,
             TextPrimaryBrushKey,
             FontStyles.Normal,
             isExpanded: false,
-            backgroundBrushKey: CodeBackgroundBrushKey));
+            backgroundBrushKey: CodeBackgroundBrushKey,
+            filePath: ResolveFile(artifacts.RawResponseFile, $"{prefix}_raw_response.json")));
     }
 
     private static void ShowRawOutputPlaceholder(StackPanel panel, string message)
@@ -2037,10 +2292,11 @@ public partial class MainWindow : Window
 
     private static Border CreateDiagnosticsBlock(BenchmarkRunArtifacts artifacts)
     {
-        var responseLoop = OutputLoopDetector.Analyze(artifacts.Response);
-        var reasoningLoop = OutputLoopDetector.Analyze(artifacts.ReasoningContent);
+        var responseLoop = artifacts.ResponseLoopDiagnostics ?? OutputLoopDetector.AnalyzeStreamingWindow(artifacts.Response, 128_000);
+        var reasoningLoop = artifacts.ReasoningLoopDiagnostics ?? OutputLoopDetector.AnalyzeStreamingWindow(artifacts.ReasoningContent, 128_000);
         var hasWarning = artifacts.ManuallyStopped
             || artifacts.LoopDetected
+            || artifacts.SafetyCapReached
             || responseLoop.HasSuspectedLoop
             || reasoningLoop.HasSuspectedLoop
             || (string.IsNullOrWhiteSpace(artifacts.Response) && !string.IsNullOrWhiteSpace(artifacts.ReasoningContent));
@@ -2063,7 +2319,12 @@ public partial class MainWindow : Window
 
         if (artifacts.LoopDetected)
         {
-            builder.AppendLine("WARNUNG: Die Streaming-Anfrage wurde wegen eines wahrscheinlichen Loops in der finalen Antwort vorzeitig geschlossen. Thinking wird nur diagnostiziert, nicht live abgebrochen.");
+            builder.AppendLine("WARNUNG: Die Streaming-Anfrage wurde wegen eines wahrscheinlichen Loops (Output oder konservativer Thinking-Schutz) vorzeitig geschlossen. Alle bis dahin empfangenen Tokens wurden auf Platte gespeichert.");
+        }
+
+        if (artifacts.SafetyCapReached)
+        {
+            builder.AppendLine($"WARNUNG: Stream-Safety-Cap erreicht ({artifacts.SafetyCapReason}). Bisherige Daten wurden vollständig auf Platte gesichert.");
         }
 
         if (artifacts.ManuallyStopped)
@@ -2119,48 +2380,153 @@ public partial class MainWindow : Window
         string foregroundBrushKey,
         FontStyle fontStyle,
         bool isExpanded,
-        string backgroundBrushKey)
+        string backgroundBrushKey,
+        string? filePath = null)
     {
-        var displayText = string.IsNullOrEmpty(text) ? "<empty>" : text;
-        var paragraph = new Paragraph(new Run(displayText))
-        {
-            Margin = new Thickness(0),
-            FontStyle = fontStyle
-        };
-        paragraph.SetResourceReference(TextElement.ForegroundProperty, foregroundBrushKey);
-
-        var document = new FlowDocument
-        {
-            PagePadding = new Thickness(8),
-            FontFamily = new FontFamily("Consolas"),
-            FontSize = 12,
-            PageWidth = 20000
-        };
-        document.SetResourceReference(FlowDocument.BackgroundProperty, backgroundBrushKey);
-        document.Blocks.Add(paragraph);
-
-        var richTextBox = new RichTextBox
-        {
-            IsReadOnly = true,
-            FontFamily = new FontFamily("Consolas"),
-            FontSize = 12,
-            MinHeight = 90,
-            MaxHeight = 360,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Document = document
-        };
-        richTextBox.SetResourceReference(Control.ForegroundProperty, foregroundBrushKey);
-        richTextBox.SetResourceReference(Control.BackgroundProperty, backgroundBrushKey);
-        richTextBox.SetResourceReference(Control.BorderBrushProperty, BorderBrushKey);
-
-        return new Expander
+        var expander = new Expander
         {
             Header = header,
             IsExpanded = isExpanded,
-            Margin = new Thickness(0, 6, 0, 0),
-            Content = richTextBox
+            Margin = new Thickness(0, 6, 0, 0)
         };
+
+        var loaded = false;
+        void PopulateContent()
+        {
+            if (loaded)
+            {
+                return;
+            }
+
+            loaded = true;
+            var (previewText, truncated, totalLabel) = LoadPreviewText(text, filePath, MaxCompletedPreviewChars);
+
+            var container = new StackPanel();
+            if (!string.IsNullOrWhiteSpace(filePath) && File.Exists(filePath))
+            {
+                var bar = new DockPanel { Margin = new Thickness(0, 2, 0, 4) };
+                var openBtn = new Button
+                {
+                    Content = "Vollständig in Editor öffnen",
+                    Padding = new Thickness(8, 2, 8, 2),
+                    FontSize = 11,
+                    Margin = new Thickness(0, 0, 8, 0)
+                };
+                var capturedPath = filePath;
+                openBtn.Click += (_, _) => OpenPath(capturedPath);
+                DockPanel.SetDock(openBtn, Dock.Left);
+                bar.Children.Add(openBtn);
+
+                var info = new TextBlock
+                {
+                    Text = truncated
+                        ? $"Vorschau auf {MaxCompletedPreviewChars:N0} Zeichen begrenzt ({totalLabel}) — vollständige Datei auf Platte."
+                        : Path.GetFileName(capturedPath),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    FontSize = 11,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                info.SetResourceReference(TextBlock.ForegroundProperty, truncated ? WarningTextBrushKey : TextSecondaryBrushKey);
+                bar.Children.Add(info);
+                container.Children.Add(bar);
+            }
+
+            var textBox = new TextBox
+            {
+                Text = string.IsNullOrEmpty(previewText) ? "<empty>" : previewText,
+                IsReadOnly = true,
+                IsUndoEnabled = false,
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.NoWrap,
+                FontFamily = new FontFamily("Consolas"),
+                FontStyle = fontStyle,
+                FontSize = 12,
+                Padding = new Thickness(6),
+                MinHeight = 90,
+                MaxHeight = 360,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto
+            };
+            textBox.SetResourceReference(Control.ForegroundProperty, foregroundBrushKey);
+            textBox.SetResourceReference(Control.BackgroundProperty, backgroundBrushKey);
+            textBox.SetResourceReference(Control.BorderBrushProperty, BorderBrushKey);
+            container.Children.Add(textBox);
+
+            expander.Content = container;
+        }
+
+        if (isExpanded)
+        {
+            PopulateContent();
+        }
+        else
+        {
+            var hint = new TextBlock
+            {
+                Text = "Wird beim Aufklappen geladen...",
+                FontSize = 11,
+                Margin = new Thickness(6, 4, 6, 4)
+            };
+            hint.SetResourceReference(TextBlock.ForegroundProperty, TextSecondaryBrushKey);
+            expander.Content = hint;
+            expander.Expanded += (_, _) => PopulateContent();
+        }
+
+        return expander;
+    }
+
+    private static (string Text, bool Truncated, string TotalLabel) LoadPreviewText(string? inlineText, string? filePath, int maxChars)
+    {
+        if (!string.IsNullOrEmpty(inlineText))
+        {
+            if (inlineText.Length <= maxChars)
+            {
+                return (inlineText, false, $"{inlineText.Length:N0} chars");
+            }
+
+            var head = inlineText[..maxChars];
+            return (head + $"{Environment.NewLine}{Environment.NewLine}[... {inlineText.Length - maxChars:N0} weitere Zeichen — bitte 'Vollständig in Editor öffnen' nutzen ...]", true, $"{inlineText.Length:N0} chars");
+        }
+
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return (string.Empty, false, "0 chars");
+        }
+
+        try
+        {
+            var info = new FileInfo(filePath);
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 16 * 1024);
+            using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var buffer = new char[maxChars];
+            var read = 0;
+            while (read < maxChars)
+            {
+                var n = reader.Read(buffer, read, maxChars - read);
+                if (n == 0)
+                {
+                    break;
+                }
+
+                read += n;
+            }
+
+            var more = reader.Peek() >= 0;
+            var sizeLabel = info.Length >= 1024 * 1024
+                ? $"{info.Length / (1024.0 * 1024.0):0.2} MB"
+                : $"{info.Length / 1024.0:0.1} KB";
+            var content = new string(buffer, 0, read);
+            if (more)
+            {
+                content += $"{Environment.NewLine}{Environment.NewLine}[... weitere Daten in {info.Name} ({sizeLabel}) — bitte 'Vollständig in Editor öffnen' nutzen ...]";
+            }
+
+            return (content, more, sizeLabel);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ($"<Fehler beim Lesen von {filePath}: {ex.Message}>", false, "err");
+        }
     }
 
     private static string FormatTokens(int? value) => value.HasValue ? $"{value.Value:N0} Tokens" : "n/a";
@@ -2194,6 +2560,17 @@ public partial class MainWindow : Window
 
     private void AppendLog(string message)
     {
+        App.Diagnostics?.Info(message);
+        if (ProgressLogTextBox.Text.Length > MaxProgressLogChars)
+        {
+            var current = ProgressLogTextBox.Text;
+            var keepFrom = current.IndexOf('\n', current.Length / 2);
+            if (keepFrom > 0 && keepFrom + 1 < current.Length)
+            {
+                ProgressLogTextBox.Text = "[... ältere Log-Zeilen gekürzt — vollständig in Logs öffnen ...]" + Environment.NewLine + current[(keepFrom + 1)..];
+            }
+        }
+
         ProgressLogTextBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
         ProgressLogTextBox.ScrollToEnd();
     }
@@ -2212,6 +2589,8 @@ public partial class MainWindow : Window
         OutputDirectoryTextBox.IsEnabled = !busy;
         SkipResponseFormatCheckBox.IsEnabled = !busy;
         DisableThinkingCheckBox.IsEnabled = !busy;
+        ReasoningEffortComboBox.IsEnabled = !busy;
+        AbortOnReasoningLoopCheckBox.IsEnabled = !busy;
         PreviewPromptButton.IsEnabled = !busy;
         CancelBenchmarkButton.IsEnabled = benchmarkRunning;
         if (!benchmarkRunning)
@@ -2316,6 +2695,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        _liveFlushTimer.Stop();
         if (_windowMessageSource is not null)
         {
             _windowMessageSource.RemoveHook(WindowMessageHook);

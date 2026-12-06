@@ -376,12 +376,20 @@ public sealed record ChatCompletionResult
     public string AssistantContent { get; init; } = string.Empty;
     public string ReasoningContent { get; init; } = string.Empty;
     public string RawResponse { get; init; } = string.Empty;
+    /// <summary>Total raw SSE/body characters received (remains populated when streamed directly to disk).</summary>
+    public long RawResponseChars { get; init; }
+    /// <summary>Optional path to the live-streamed raw SSE file on disk when <see cref="RunStreamSink"/> was used.</summary>
+    public string? RawResponsePath { get; init; }
+    public string? ResponsePath { get; init; }
+    public string? ReasoningPath { get; init; }
     public string RequestJson { get; init; } = string.Empty;
     public string FinishReason { get; init; } = string.Empty;
     public int? PromptTokens { get; init; }
     public int? CompletionTokens { get; init; }
     public bool LoopDetected { get; init; }
     public string LoopDiagnosticsSummary { get; init; } = string.Empty;
+    public bool SafetyCapReached { get; init; }
+    public string SafetyCapReason { get; init; } = string.Empty;
     public bool ManuallyStopped { get; init; }
     public bool UsedResponseFormat { get; init; }
     public bool RetriedWithoutResponseFormat { get; init; }
@@ -454,7 +462,22 @@ public sealed class BenchmarkRunArtifacts
     public string Prompt { get; init; } = string.Empty;
     public string Response { get; init; } = string.Empty;
     public string ReasoningContent { get; init; } = string.Empty;
+    /// <summary>
+    /// Inline raw API response. Empty in v0.8.2+ <c>run.json</c> files where the full SSE
+    /// stream is stored directly in <see cref="RawResponseFile"/> (<c>runN_raw_response.json</c>)
+    /// to avoid duplicating multi-megabyte payloads and causing OOM spikes.
+    /// </summary>
     public string RawResponse { get; init; } = string.Empty;
+    public long RawResponseChars { get; init; }
+    public string? RawResponseFile { get; init; }
+    public string? ResponseFile { get; init; }
+    public string? ReasoningFile { get; init; }
+    [JsonIgnore]
+    public string? OutputDirectory { get; init; }
+    [JsonIgnore]
+    public OutputLoopDiagnostics? ResponseLoopDiagnostics { get; init; }
+    [JsonIgnore]
+    public OutputLoopDiagnostics? ReasoningLoopDiagnostics { get; init; }
     public string RequestJson { get; init; } = string.Empty;
     public string FinishReason { get; init; } = string.Empty;
     /// <summary>Exact model-tokenizer counts. Null means the server did not expose token counting.</summary>
@@ -465,6 +488,8 @@ public sealed class BenchmarkRunArtifacts
     public int? CompletionTokens { get; init; }
     public bool LoopDetected { get; init; }
     public string LoopDiagnosticsSummary { get; init; } = string.Empty;
+    public bool SafetyCapReached { get; init; }
+    public string SafetyCapReason { get; init; } = string.Empty;
     public bool ManuallyStopped { get; init; }
     public bool UsedResponseFormat { get; init; }
     public bool RetriedWithoutResponseFormat { get; init; }
@@ -478,7 +503,7 @@ public sealed class BenchmarkRunArtifacts
 
 public sealed class BenchmarkRunResult
 {
-    public string ToolVersion { get; init; } = "0.8.1";
+    public string ToolVersion { get; init; } = "0.8.2";
     public BehavioralDiagnosticsEnvelope? BehavioralDiagnostics { get; set; }
     public string BenchmarkId { get; init; } = string.Empty;
     public string BenchmarkProfile { get; init; } = "official";
@@ -498,6 +523,14 @@ public sealed class BenchmarkRunResult
     public bool SkipResponseFormat { get; init; }
     public bool DisableThinking { get; init; }
     public bool AbortOnLoop { get; init; }
+    public bool AbortOnReasoningLoop { get; init; } = true;
+    /// <summary>
+    /// Recorded reasoning/thinking effort setting for this run (e.g. "default", "off",
+    /// "low", "medium", "high", "budget:4096"). Always persisted so model behavior can be
+    /// differentiated across thinking budgets.
+    /// </summary>
+    public string ReasoningEffort { get; init; } = "default";
+    public string? ReasoningEffortSource { get; init; }
     public int? ServerContextSize { get; init; }
     /// <summary>
     /// Authoritative quantization file-type name reported by llama-server via
@@ -568,10 +601,28 @@ public sealed class BenchmarkOptions
 
     /// <summary>
     /// Stream completions through a repetition guard and close the request early when
-    /// final assistant content gets stuck in a likely model loop. Visible reasoning_content
-    /// is not live-aborted; it is kept for diagnostics so reasoning models can finish.
+    /// final assistant content gets stuck in a likely model loop.
     /// </summary>
     public bool AbortOnLoop { get; init; } = true;
+
+    /// <summary>
+    /// Conservative live safety brake for <c>reasoning_content</c> (thinking) channels:
+    /// allows bounded Qwen-style checklists to finish, and only aborts unambiguous verbatim
+    /// infinite loops so multi-hundred-thousand-token runaway loops cannot hang or crash the app.
+    /// </summary>
+    public bool AbortOnReasoningLoop { get; init; } = true;
+
+    /// <summary>Hard safety cap on raw SSE bytes written to disk per single completion request.</summary>
+    public long MaxStreamRawBytes { get; init; } = RunStreamSink.DefaultMaxRawBytes;
+
+    /// <summary>Hard safety cap on visible characters per text channel (content or reasoning) per request.</summary>
+    public int MaxStreamChannelChars { get; init; } = RunStreamSink.DefaultMaxChannelChars;
+
+    /// <summary>
+    /// Optional explicit reasoning effort sent to the server ("low", "medium", "high", "off").
+    /// Null, empty, or "default" sends nothing so the model/server default is preserved verbatim.
+    /// </summary>
+    public string? ReasoningEffort { get; init; }
 
     /// <summary>
     /// When set, each completed run is archived as a compact scorecard under this folder
@@ -629,7 +680,8 @@ public sealed class BenchmarkOptions
         string? campaignItemLabel = null,
         string? serverApiKey = null,
         string? quantOverride = null,
-        bool clearQuantOverride = false)
+        bool clearQuantOverride = false,
+        string? reasoningEffort = null)
     {
         return new BenchmarkOptions
         {
@@ -663,6 +715,10 @@ public sealed class BenchmarkOptions
             WithTruthAudit = withTruthAudit ?? WithTruthAudit,
             TruthAuditSource = TruthAuditSource,
             AbortOnLoop = AbortOnLoop,
+            AbortOnReasoningLoop = AbortOnReasoningLoop,
+            MaxStreamRawBytes = MaxStreamRawBytes,
+            MaxStreamChannelChars = MaxStreamChannelChars,
+            ReasoningEffort = reasoningEffort ?? ReasoningEffort,
             ArchiveDirectory = clearArchiveDirectory ? null : archiveDirectory ?? ArchiveDirectory,
             ArchiveMirrorDirectory = ArchiveMirrorDirectory,
             QuantOverride = clearQuantOverride ? quantOverride : quantOverride ?? QuantOverride,

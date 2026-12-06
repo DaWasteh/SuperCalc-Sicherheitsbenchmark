@@ -173,6 +173,10 @@ public sealed class ArchiveModelMetadata
     [JsonPropertyName("quant")]
     public string Quant { get; set; } = string.Empty;
 
+    /// <summary>Quantization methodology separated from <see cref="Quant"/> (e.g. UD, GSQ-RCO, i1, imatrix).</summary>
+    [JsonPropertyName("quantMethod")]
+    public string? QuantMethod { get; set; }
+
     [JsonPropertyName("paramsB")]
     public double? ParamsB { get; set; }
 
@@ -253,11 +257,31 @@ public sealed class ArchiveServerMetadata
     [JsonPropertyName("kvTypeV")]
     public string? KvTypeV { get; set; }
 
+    /// <summary>Compact KV-cache quant summary (e.g. "q8_0" or "q8_0/q4_0").</summary>
+    [JsonPropertyName("kvCacheQuant")]
+    public string? KvCacheQuant { get; set; }
+
     [JsonPropertyName("flashAttention")]
     public string? FlashAttention { get; set; }
 
     [JsonPropertyName("specType")]
     public string? SpecType { get; set; }
+
+    /// <summary>Effective reasoning/thinking effort ("default", "off", "low", "medium", "high", "budget:N").</summary>
+    [JsonPropertyName("reasoningEffort")]
+    public string? ReasoningEffort { get; set; }
+
+    [JsonPropertyName("reasoningEffortSource")]
+    public string? ReasoningEffortSource { get; set; }
+
+    [JsonPropertyName("reasoningBudget")]
+    public int? ReasoningBudget { get; set; }
+
+    [JsonPropertyName("reasoningFormat")]
+    public string? ReasoningFormat { get; set; }
+
+    [JsonPropertyName("reasoningPreserve")]
+    public bool? ReasoningPreserve { get; set; }
 
     [JsonPropertyName("samplerSettings")]
     public string? SamplerSettings { get; set; }
@@ -305,13 +329,21 @@ public sealed class ArchiveServerMetadata
     [JsonIgnore]
     public string RuntimeDisplayLabel => RuntimeKeys.DisplayLabel(NormalizedEngine, Backend, LlamaBuild, RuntimeLabel);
 
-    public static ArchiveServerMetadata FromRuntime(ServerRuntimeInfo? runtime, int? serverContextSize, string campaignId, string campaignItemLabel)
+    public static ArchiveServerMetadata FromRuntime(
+        ServerRuntimeInfo? runtime,
+        int? serverContextSize,
+        string campaignId,
+        string campaignItemLabel,
+        string? reasoningEffort = null,
+        string? reasoningEffortSource = null)
     {
         var metadata = new ArchiveServerMetadata
         {
             ServerContextSize = serverContextSize,
             CampaignId = string.IsNullOrWhiteSpace(campaignId) ? null : campaignId,
-            CampaignItemLabel = string.IsNullOrWhiteSpace(campaignItemLabel) ? null : campaignItemLabel
+            CampaignItemLabel = string.IsNullOrWhiteSpace(campaignItemLabel) ? null : campaignItemLabel,
+            ReasoningEffort = string.IsNullOrWhiteSpace(reasoningEffort) ? "default" : reasoningEffort.Trim().ToLowerInvariant(),
+            ReasoningEffortSource = string.IsNullOrWhiteSpace(reasoningEffortSource) ? "model_default" : reasoningEffortSource.Trim()
         };
 
         if (runtime is null)
@@ -338,8 +370,12 @@ public sealed class ArchiveServerMetadata
         metadata.Parallel = runtime.Parallel;
         metadata.KvTypeK = runtime.KvTypeK;
         metadata.KvTypeV = runtime.KvTypeV;
+        metadata.KvCacheQuant = ServerRuntimeInfo.FormatKvCache(runtime.KvTypeK, runtime.KvTypeV);
         metadata.FlashAttention = runtime.FlashAttention;
         metadata.SpecType = runtime.SpecType;
+        metadata.ReasoningBudget = runtime.ReasoningBudget;
+        metadata.ReasoningFormat = runtime.ReasoningFormat;
+        metadata.ReasoningPreserve = runtime.ReasoningPreserve;
         metadata.SamplerSettings = runtime.SamplerSettings;
         metadata.DraftModel = runtime.DraftModel;
         metadata.MmProj = runtime.MmProj;
@@ -676,7 +712,8 @@ public sealed class ArchiveRunScore
         FinishReason is not null
         && (string.Equals(FinishReason, "length", StringComparison.OrdinalIgnoreCase)
             || string.Equals(FinishReason, "stream_error", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(FinishReason, "stream_timeout", StringComparison.OrdinalIgnoreCase));
+            || string.Equals(FinishReason, "stream_timeout", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(FinishReason, "stream_cap", StringComparison.OrdinalIgnoreCase));
 
     [JsonIgnore]
     public bool IsDegenerate =>
@@ -711,7 +748,9 @@ public sealed class ArchiveRunScore
         run.CompletionTokens = artifacts.CompletionTokens;
         run.ResponseChars = artifacts.Response?.Length ?? 0;
         run.ReasoningChars = artifacts.ReasoningContent?.Length ?? 0;
-        run.RawResponseChars = artifacts.RawResponse?.Length ?? 0;
+        run.RawResponseChars = artifacts.RawResponseChars > 0
+            ? (int)Math.Min(int.MaxValue, artifacts.RawResponseChars)
+            : (artifacts.RawResponse?.Length ?? 0);
         run.RequestChars = artifacts.RequestJson?.Length ?? 0;
         run.PromptChars = artifacts.Prompt?.Length ?? 0;
         run.StartedAt = artifacts.StartedAt == default ? null : artifacts.StartedAt;

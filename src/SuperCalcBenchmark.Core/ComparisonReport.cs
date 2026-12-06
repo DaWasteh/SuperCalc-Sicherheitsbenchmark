@@ -326,11 +326,41 @@ public sealed class ComparisonReport
                 ? $"{group.ModelFamily} · {group.Quant}"
                 : $"{group.ModelFamily} · {group.Quant} · {group.RuntimeLabel}";
 
+            var quantMethodBreakdown = samples
+                .Select(s => s.Record.ModelMetadata?.QuantMethod)
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .GroupBy(m => m!.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            var contextSizeBreakdown = samples
+                .Select(s => s.Record.ServerMetadata.ServerContextSize ?? s.Record.ServerContextSize)
+                .Where(c => c is > 0)
+                .GroupBy(c => ServerRuntimeInfo.FormatContextSize(c), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            var kvCacheBreakdown = samples
+                .Select(s => s.Record.ServerMetadata.KvCacheQuant ?? ServerRuntimeInfo.FormatKvCache(s.Record.ServerMetadata.KvTypeK, s.Record.ServerMetadata.KvTypeV))
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .GroupBy(k => k!.Trim().ToLowerInvariant(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            var reasoningEffortBreakdown = samples
+                .Select(s => string.IsNullOrWhiteSpace(s.Record.ServerMetadata.ReasoningEffort)
+                    ? (s.Record.DisableThinking ? "off" : "default")
+                    : s.Record.ServerMetadata.ReasoningEffort.Trim().ToLowerInvariant())
+                .GroupBy(e => e, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+
             series.Add(new ComparisonSeries
             {
                 GroupKey = group.GroupKey,
                 ModelFamily = group.ModelFamily,
                 Quant = group.Quant,
+                QuantMethod = FormatSingleOrJoined(quantMethodBreakdown),
+                ContextSizeDisplay = FormatSingleOrJoined(contextSizeBreakdown),
+                KvCacheQuantDisplay = FormatSingleOrJoined(kvCacheBreakdown),
+                ReasoningEffortDisplay = FormatSingleOrJoined(reasoningEffortBreakdown) ?? "default",
+                QuantMethodBreakdown = quantMethodBreakdown,
+                ContextSizeBreakdown = contextSizeBreakdown,
+                KvCacheBreakdown = kvCacheBreakdown,
+                ReasoningEffortBreakdown = reasoningEffortBreakdown,
                 Label = seriesLabel,
                 Backend = seriesBackend,
                 Engine = samples.Select(s => s.Record.ServerMetadata.NormalizedEngine).Where(e => e != ServerRuntimeInfo.UnknownValue).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1
@@ -1073,6 +1103,21 @@ public sealed class ComparisonReport
         .Where(kvp => kvp.Value > 0)
         .Select(kvp => kvp.Key);
 
+    private static string? FormatSingleOrJoined(Dictionary<string, int> breakdown)
+    {
+        if (breakdown.Count == 0)
+        {
+            return null;
+        }
+
+        if (breakdown.Count == 1)
+        {
+            return breakdown.Keys.First();
+        }
+
+        return string.Join(", ", breakdown.OrderByDescending(kvp => kvp.Value).ThenBy(kvp => kvp.Key, StringComparer.OrdinalIgnoreCase).Select(kvp => $"{kvp.Key} ({kvp.Value})"));
+    }
+
     private static double AggregateNumbers(IReadOnlyList<double> values, ComparisonAggregate aggregate)
     {
         if (values.Count == 0)
@@ -1467,6 +1512,8 @@ public sealed record ComparisonScope(ComparisonScopeKind Kind, string Value, int
         _ => Key
     };
 
+    public override string ToString() => Label;
+
     public bool Matches(ArchiveRecord record, ArchiveRunScore run) => Kind switch
     {
         ComparisonScopeKind.All => true,
@@ -1572,6 +1619,14 @@ public sealed class ComparisonSeries
     public string GroupKey { get; init; } = string.Empty;
     public string ModelFamily { get; init; } = string.Empty;
     public string Quant { get; init; } = string.Empty;
+    public string? QuantMethod { get; init; }
+    public string? ContextSizeDisplay { get; init; }
+    public string? KvCacheQuantDisplay { get; init; }
+    public string ReasoningEffortDisplay { get; init; } = "default";
+    public Dictionary<string, int> QuantMethodBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> ContextSizeBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> KvCacheBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> ReasoningEffortBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public string Label { get; init; } = string.Empty;
 
     /// <summary>Canonical backend of every run in this series, "mixed" when pooled, "unknown" when unrecorded.</summary>
@@ -1762,6 +1817,10 @@ public sealed class ComparisonRunDetail
     public string Engine { get; init; } = ServerRuntimeInfo.UnknownValue;
     public string? Build { get; init; }
     public string? RuntimeLabel { get; init; }
+    public string? QuantMethod { get; init; }
+    public int? ContextSize { get; init; }
+    public string? KvCacheQuant { get; init; }
+    public string ReasoningEffort { get; init; } = "default";
     public string? CampaignId { get; init; }
     public string BenchmarkProfile { get; init; } = string.Empty;
     public string ScoringProfile { get; init; } = string.Empty;
@@ -1825,6 +1884,12 @@ public sealed class ComparisonRunDetail
             Engine = sample.Record.ServerMetadata.NormalizedEngine,
             Build = string.IsNullOrWhiteSpace(sample.Record.ServerMetadata.LlamaBuild) ? null : RuntimeKeys.ShortBuild(sample.Record.ServerMetadata.LlamaBuild),
             RuntimeLabel = sample.Record.ServerMetadata.RuntimeDisplayLabel,
+            QuantMethod = sample.Record.ModelMetadata?.QuantMethod,
+            ContextSize = sample.Record.ServerMetadata.ServerContextSize ?? sample.Record.ServerContextSize,
+            KvCacheQuant = sample.Record.ServerMetadata.KvCacheQuant ?? ServerRuntimeInfo.FormatKvCache(sample.Record.ServerMetadata.KvTypeK, sample.Record.ServerMetadata.KvTypeV),
+            ReasoningEffort = string.IsNullOrWhiteSpace(sample.Record.ServerMetadata.ReasoningEffort)
+                ? (sample.Record.DisableThinking ? "off" : "default")
+                : sample.Record.ServerMetadata.ReasoningEffort.Trim().ToLowerInvariant(),
             CampaignId = sample.Record.ServerMetadata.CampaignId,
             BenchmarkProfile = sample.Record.BenchmarkProfile,
             ScoringProfile = sample.Run.ScoringProfile,

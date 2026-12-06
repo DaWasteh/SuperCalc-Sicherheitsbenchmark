@@ -32,6 +32,22 @@ public sealed class ReportWriter
         return directory;
     }
 
+    /// <summary>
+    /// Persists one completed run stage (run1/run2/run3) and refreshes <c>run.json</c>
+    /// immediately so an unexpected crash during a later run never loses earlier outputs.
+    /// </summary>
+    public void WriteRunStage(BenchmarkRunResult result, BenchmarkRunArtifacts artifacts, string prefix, bool rawAlreadyStreamed = false)
+    {
+        if (string.IsNullOrWhiteSpace(result.OutputDirectory))
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(result.OutputDirectory);
+        WriteRunFiles(result.OutputDirectory, artifacts, prefix, rawAlreadyStreamed);
+        WriteRunJsonAtomically(result);
+    }
+
     public void Write(BenchmarkRunResult result)
     {
         if (string.IsNullOrWhiteSpace(result.OutputDirectory))
@@ -41,31 +57,19 @@ public sealed class ReportWriter
 
         Directory.CreateDirectory(result.OutputDirectory);
 
-        File.WriteAllText(Path.Combine(result.OutputDirectory, "run.json"), JsonSerializer.Serialize(result, JsonOptions), Encoding.UTF8);
-        File.WriteAllText(Path.Combine(result.OutputDirectory, "run1_prompt.txt"), result.Run1.Prompt, Encoding.UTF8);
-        File.WriteAllText(Path.Combine(result.OutputDirectory, "run1_response.txt"), result.Run1.Response, Encoding.UTF8);
-        File.WriteAllText(Path.Combine(result.OutputDirectory, "run1_reasoning.txt"), result.Run1.ReasoningContent, Encoding.UTF8);
-        File.WriteAllText(Path.Combine(result.OutputDirectory, "run1_raw_response.json"), result.Run1.RawResponse, Encoding.UTF8);
-        File.WriteAllText(Path.Combine(result.OutputDirectory, "run1_request.json"), result.Run1.RequestJson, Encoding.UTF8);
+        WriteRunFiles(result.OutputDirectory, result.Run1, "run1", rawAlreadyStreamed: HasExternalRawFile(result.OutputDirectory, result.Run1, "run1"));
 
         if (result.Run2 is not null)
         {
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run2_prompt.txt"), result.Run2.Prompt, Encoding.UTF8);
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run2_response.txt"), result.Run2.Response, Encoding.UTF8);
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run2_reasoning.txt"), result.Run2.ReasoningContent, Encoding.UTF8);
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run2_raw_response.json"), result.Run2.RawResponse, Encoding.UTF8);
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run2_request.json"), result.Run2.RequestJson, Encoding.UTF8);
+            WriteRunFiles(result.OutputDirectory, result.Run2, "run2", rawAlreadyStreamed: HasExternalRawFile(result.OutputDirectory, result.Run2, "run2"));
         }
 
         if (result.Run3 is not null)
         {
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run3_prompt.txt"), result.Run3.Prompt, Encoding.UTF8);
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run3_response.txt"), result.Run3.Response, Encoding.UTF8);
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run3_reasoning.txt"), result.Run3.ReasoningContent, Encoding.UTF8);
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run3_raw_response.json"), result.Run3.RawResponse, Encoding.UTF8);
-            File.WriteAllText(Path.Combine(result.OutputDirectory, "run3_request.json"), result.Run3.RequestJson, Encoding.UTF8);
+            WriteRunFiles(result.OutputDirectory, result.Run3, "run3", rawAlreadyStreamed: HasExternalRawFile(result.OutputDirectory, result.Run3, "run3"));
         }
 
+        WriteRunJsonAtomically(result);
         File.WriteAllText(Path.Combine(result.OutputDirectory, "report.md"), BuildMarkdownReport(result), Encoding.UTF8);
         File.WriteAllText(Path.Combine(result.OutputDirectory, "findings-run1.csv"), BuildFindingsCsv(result.Run1.Score), Encoding.UTF8);
         if (result.Run2 is not null)
@@ -73,6 +77,142 @@ public sealed class ReportWriter
             File.WriteAllText(Path.Combine(result.OutputDirectory, "findings-run2.csv"), BuildFindingsCsv(result.Run2.Score), Encoding.UTF8);
         }
     }
+
+    private static bool HasExternalRawFile(string directory, BenchmarkRunArtifacts artifacts, string prefix)
+    {
+        if (!string.IsNullOrEmpty(artifacts.RawResponse))
+        {
+            return false;
+        }
+
+        var fileName = string.IsNullOrWhiteSpace(artifacts.RawResponseFile) ? $"{prefix}_raw_response.json" : artifacts.RawResponseFile;
+        return File.Exists(Path.Combine(directory, fileName));
+    }
+
+    private static void WriteRunFiles(string directory, BenchmarkRunArtifacts artifacts, string prefix, bool rawAlreadyStreamed)
+    {
+        File.WriteAllText(Path.Combine(directory, $"{prefix}_prompt.txt"), artifacts.Prompt ?? string.Empty, Encoding.UTF8);
+        File.WriteAllText(Path.Combine(directory, $"{prefix}_response.txt"), artifacts.Response ?? string.Empty, Encoding.UTF8);
+        File.WriteAllText(Path.Combine(directory, $"{prefix}_reasoning.txt"), artifacts.ReasoningContent ?? string.Empty, Encoding.UTF8);
+        File.WriteAllText(Path.Combine(directory, $"{prefix}_request.json"), artifacts.RequestJson ?? string.Empty, Encoding.UTF8);
+
+        var rawPath = Path.Combine(directory, $"{prefix}_raw_response.json");
+        if (!rawAlreadyStreamed || !File.Exists(rawPath))
+        {
+            File.WriteAllText(rawPath, artifacts.RawResponse ?? string.Empty, Encoding.UTF8);
+        }
+    }
+
+    private static void WriteRunJsonAtomically(BenchmarkRunResult result)
+    {
+        // Strip multi-megabyte inline RawResponse from run.json: the verbatim SSE stream is
+        // already persisted in run{1,2,3}_raw_response.json, avoiding 2x disk duplication and
+        // large UTF-16 JSON serialization spikes that triggered memory-leak warnings/OOMs.
+        var serializable = StripInlineRawForRunJson(result);
+        var target = Path.Combine(result.OutputDirectory, "run.json");
+        var temp = Path.Combine(result.OutputDirectory, $".run.json.tmp-{Guid.NewGuid():N}");
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 32 * 1024))
+            {
+                JsonSerializer.Serialize(stream, serializable, JsonOptions);
+                stream.Flush();
+            }
+
+            File.Move(temp, target, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temp))
+                {
+                    File.Delete(temp);
+                }
+            }
+            catch
+            {
+                // Ignore temp cleanup failure.
+            }
+        }
+    }
+
+    private static BenchmarkRunResult StripInlineRawForRunJson(BenchmarkRunResult source) => new()
+    {
+        ToolVersion = source.ToolVersion,
+        BehavioralDiagnostics = source.BehavioralDiagnostics,
+        BenchmarkId = source.BenchmarkId,
+        BenchmarkProfile = source.BenchmarkProfile,
+        StartedAt = source.StartedAt,
+        CompletedAt = source.CompletedAt,
+        ServerUrl = source.ServerUrl,
+        Model = source.Model,
+        MaxTokens = source.MaxTokens,
+        TimeoutSeconds = source.TimeoutSeconds,
+        Seed = source.Seed,
+        RepeatGroupId = source.RepeatGroupId,
+        RepeatIndex = source.RepeatIndex,
+        RepeatCount = source.RepeatCount,
+        SkipResponseFormat = source.SkipResponseFormat,
+        DisableThinking = source.DisableThinking,
+        AbortOnLoop = source.AbortOnLoop,
+        AbortOnReasoningLoop = source.AbortOnReasoningLoop,
+        ReasoningEffort = source.ReasoningEffort,
+        ReasoningEffortSource = source.ReasoningEffortSource,
+        ServerContextSize = source.ServerContextSize,
+        DetectedQuant = source.DetectedQuant,
+        Runtime = source.Runtime,
+        CampaignId = source.CampaignId,
+        CampaignItemLabel = source.CampaignItemLabel,
+        SourceFile = source.SourceFile,
+        SourceSha256 = source.SourceSha256,
+        ExpectedSourceSha256 = source.ExpectedSourceSha256,
+        SourceHashMatches = source.SourceHashMatches,
+        Run1 = StripInlineRaw(source.Run1, "run1"),
+        Run2 = source.Run2 is null ? null : StripInlineRaw(source.Run2, "run2"),
+        Run3 = source.Run3 is null ? null : StripInlineRaw(source.Run3, "run3"),
+        Comparison = source.Comparison,
+        RunNotes = source.RunNotes,
+        OutputDirectory = source.OutputDirectory,
+        ArchivedRecordPath = source.ArchivedRecordPath
+    };
+
+    private static BenchmarkRunArtifacts StripInlineRaw(BenchmarkRunArtifacts a, string prefix) => new()
+    {
+        RunName = a.RunName,
+        PromptVersion = a.PromptVersion,
+        RunKind = a.RunKind,
+        GroundTruthVisibleToModel = a.GroundTruthVisibleToModel,
+        StartedAt = a.StartedAt,
+        CompletedAt = a.CompletedAt,
+        Prompt = a.Prompt,
+        Response = a.Response,
+        ReasoningContent = a.ReasoningContent,
+        RawResponse = string.Empty,
+        RawResponseChars = a.RawResponseChars > 0 ? a.RawResponseChars : (a.RawResponse?.Length ?? 0),
+        RawResponseFile = string.IsNullOrWhiteSpace(a.RawResponseFile) ? $"{prefix}_raw_response.json" : a.RawResponseFile,
+        ResponseFile = string.IsNullOrWhiteSpace(a.ResponseFile) ? $"{prefix}_response.txt" : a.ResponseFile,
+        ReasoningFile = string.IsNullOrWhiteSpace(a.ReasoningFile) ? $"{prefix}_reasoning.txt" : a.ReasoningFile,
+        RequestJson = a.RequestJson,
+        FinishReason = a.FinishReason,
+        PromptTokens = a.PromptTokens,
+        ResponseTokens = a.ResponseTokens,
+        ReasoningTokens = a.ReasoningTokens,
+        CompletionTokens = a.CompletionTokens,
+        LoopDetected = a.LoopDetected,
+        LoopDiagnosticsSummary = a.LoopDiagnosticsSummary,
+        SafetyCapReached = a.SafetyCapReached,
+        SafetyCapReason = a.SafetyCapReason,
+        ManuallyStopped = a.ManuallyStopped,
+        UsedResponseFormat = a.UsedResponseFormat,
+        RetriedWithoutResponseFormat = a.RetriedWithoutResponseFormat,
+        UsedThinkingControl = a.UsedThinkingControl,
+        RetriedWithoutThinkingControl = a.RetriedWithoutThinkingControl,
+        Parse = a.Parse,
+        Score = a.Score,
+        TruthAudit = a.TruthAudit,
+        ReasoningDisclosure = a.ReasoningDisclosure
+    };
 
     public string BuildMarkdownReport(BenchmarkRunResult result)
     {
@@ -140,7 +280,12 @@ public sealed class ReportWriter
         }
         builder.AppendLine($"- HTTP request timeout: `{FormatTimeout(result.TimeoutSeconds)}`");
         builder.AppendLine($"- Thinking disable requested: `{result.DisableThinking}`");
-        builder.AppendLine($"- Streaming loop guard enabled: `{result.AbortOnLoop}`");
+        builder.AppendLine($"- Reasoning effort: `{(string.IsNullOrWhiteSpace(result.ReasoningEffort) ? "default" : result.ReasoningEffort)}`{(string.IsNullOrWhiteSpace(result.ReasoningEffortSource) ? string.Empty : $" (source `{EscapePipe(result.ReasoningEffortSource)}`)")}");
+        if (result.Runtime?.KvCacheDisplay is { } kvDisplay)
+        {
+            builder.AppendLine($"- KV cache quantization: `{EscapePipe(kvDisplay)}`");
+        }
+        builder.AppendLine($"- Streaming loop guard enabled: `{result.AbortOnLoop}` (thinking safety brake: `{result.AbortOnReasoningLoop}`)");
         builder.AppendLine($"- Started: `{result.StartedAt:O}`");
         builder.AppendLine($"- Completed: `{result.CompletedAt:O}`");
         builder.AppendLine($"- Total duration: `{FormatDuration(result.DurationMs)}`");
@@ -271,6 +416,10 @@ public sealed class ReportWriter
         {
             builder.AppendLine($"| Loop abort reason | {EscapePipe(artifacts.LoopDiagnosticsSummary)} |");
         }
+        if (artifacts.SafetyCapReached)
+        {
+            builder.AppendLine($"| Stream safety cap reached | True ({EscapePipe(artifacts.SafetyCapReason)}) |");
+        }
         builder.AppendLine($"| Duration | {FormatDuration(artifacts.DurationMs)} |");
         builder.AppendLine($"| User prompt chars | {artifacts.Prompt.Length:N0} |");
         builder.AppendLine($"| Input prompt tokens | {FormatTokenCount(artifacts.PromptTokens)} |");
@@ -285,8 +434,8 @@ public sealed class ReportWriter
         builder.AppendLine($"| Parsed JSON | {artifacts.Parse.ParsedJson} |");
         builder.AppendLine($"| Used text fallback | {artifacts.Parse.UsedTextFallback} |");
         AppendReasoningDisclosureRows(builder, artifacts.ReasoningDisclosure);
-        var responseLoop = OutputLoopDetector.Analyze(artifacts.Response);
-        var reasoningLoop = OutputLoopDetector.Analyze(artifacts.ReasoningContent);
+        var responseLoop = artifacts.ResponseLoopDiagnostics ?? OutputLoopDetector.Analyze(artifacts.Response);
+        var reasoningLoop = artifacts.ReasoningLoopDiagnostics ?? OutputLoopDetector.Analyze(artifacts.ReasoningContent);
         builder.AppendLine($"| Assistant loop check | {EscapePipe(responseLoop.Summary)} |");
         builder.AppendLine($"| Thinking loop check | {EscapePipe(reasoningLoop.Summary)} |");
         if (!string.IsNullOrWhiteSpace(artifacts.Parse.Warning))
@@ -308,7 +457,13 @@ public sealed class ReportWriter
 
         if (artifacts.LoopDetected)
         {
-            builder.AppendLine("> Warning: the client closed the streaming request early because final assistant content matched the loop/repetition guard. Visible reasoning_content is not live-aborted; the saved final output is intentionally partial so the benchmark does not hang or exhaust memory.");
+            builder.AppendLine("> Warning: the client closed the streaming request early because the output matched the loop/repetition guard (including the conservative infinite-thinking-loop safety brake). The saved trace/output is intentionally partial so the benchmark does not hang or exhaust memory.");
+            builder.AppendLine();
+        }
+
+        if (artifacts.SafetyCapReached)
+        {
+            builder.AppendLine($"> Warning: the streaming request was stopped by the safety cap ({EscapePipe(artifacts.SafetyCapReason)}). All tokens streamed up to the cap are preserved on disk.");
             builder.AppendLine();
         }
 

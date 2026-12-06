@@ -9,7 +9,12 @@ public sealed class LlamaCppClient : IDisposable
     private const int LoopCheckMinimumChars = 1_500;
     private const int LoopCheckIntervalChars = 750;
     private const int LoopConfirmationChecksRequired = 4;
+    private const int ReasoningLoopCheckMinimumChars = 12_000;
+    private const int ReasoningLoopCheckIntervalChars = 2_000;
+    private const int ReasoningLoopConfirmationChecksRequired = 4;
+    private const int ReasoningSuffixCycleChecksRequired = 2;
     private const string LoopDetectedFinishReason = "loop_detected";
+    private const string SafetyCapFinishReason = "stream_cap";
     private const string ManualAbortFinishReason = "manual_abort";
 
     private readonly HttpClient _httpClient;
@@ -275,7 +280,8 @@ public sealed class LlamaCppClient : IDisposable
         BenchmarkOptions options,
         IProgress<ChatStreamDelta>? streamProgress = null,
         CancellationToken cancellationToken = default,
-        CancellationToken manualAbortToken = default)
+        CancellationToken manualAbortToken = default,
+        RunStreamSink? streamSink = null)
     {
         if (string.IsNullOrWhiteSpace(model))
         {
@@ -291,16 +297,29 @@ public sealed class LlamaCppClient : IDisposable
         for (var i = 0; i < attempts.Count; i++)
         {
             var attempt = attempts[i];
+            if (i > 0)
+            {
+                streamSink?.ResetForNewAttempt();
+            }
 
             // Tell the UI a fresh attempt is starting so it can reset the live buffers
             // (otherwise tokens from a retried attempt would append to the failed one).
             streamProgress?.Report(ChatStreamDelta.AttemptStart(attempt.Label, i, attempts.Count));
 
-            var useStreaming = streamProgress is not null || options.AbortOnLoop;
+            var useStreaming = streamProgress is not null || options.AbortOnLoop || streamSink is not null;
             var request = BuildChatRequest(model, systemPrompt, userPrompt, options, attempt.IncludeResponseFormat, attempt.IncludeThinkingControl, stream: useStreaming);
 
             var completion = useStreaming
-                ? await PostChatCompletionStreamingAsync(serverUrl, request, streamProgress, options.AbortOnLoop, cancellationToken, manualAbortToken).ConfigureAwait(false)
+                ? await PostChatCompletionStreamingAsync(
+                    serverUrl,
+                    request,
+                    streamProgress,
+                    options.AbortOnLoop,
+                    options.AbortOnReasoningLoop,
+                    streamSink,
+                    options.MaxStreamChannelChars,
+                    cancellationToken,
+                    manualAbortToken).ConfigureAwait(false)
                 : await PostChatCompletionAsync(serverUrl, request, cancellationToken, manualAbortToken).ConfigureAwait(false);
 
             if (!completion.Success)
@@ -329,7 +348,7 @@ public sealed class LlamaCppClient : IDisposable
             }
 
             firstSuccessful ??= result;
-            if (result.LoopDetected || result.ManuallyStopped)
+            if (result.LoopDetected || result.ManuallyStopped || result.SafetyCapReached)
             {
                 return result;
             }
@@ -376,6 +395,9 @@ public sealed class LlamaCppClient : IDisposable
                 RetriedWithoutThinkingControl: !includeThinkingControl && anyEarlierUsedThinkingControl));
         }
 
+        var disableThinking = options.DisableThinking
+                              || string.Equals(ServerRuntimeProbe.NormalizeRequestedEffort(options.ReasoningEffort), "off", StringComparison.Ordinal);
+
         if (!options.SkipResponseFormat)
         {
             // Try WITHOUT response_format first. Forcing a json_object grammar on a
@@ -384,9 +406,9 @@ public sealed class LlamaCppClient : IDisposable
             // it can emit the constrained JSON). The parser already extracts JSON from
             // free-form output (fenced, balanced, partial), so the unconstrained attempt
             // is both more compatible and usually sufficient. json_object stays as a fallback.
-            Add(includeResponseFormat: false, includeThinkingControl: options.DisableThinking);
-            Add(includeResponseFormat: true, includeThinkingControl: options.DisableThinking);
-            if (options.DisableThinking)
+            Add(includeResponseFormat: false, includeThinkingControl: disableThinking);
+            Add(includeResponseFormat: true, includeThinkingControl: disableThinking);
+            if (disableThinking)
             {
                 Add(includeResponseFormat: false, includeThinkingControl: false);
                 Add(includeResponseFormat: true, includeThinkingControl: false);
@@ -394,8 +416,8 @@ public sealed class LlamaCppClient : IDisposable
         }
         else
         {
-            Add(includeResponseFormat: false, includeThinkingControl: options.DisableThinking);
-            if (options.DisableThinking)
+            Add(includeResponseFormat: false, includeThinkingControl: disableThinking);
+            if (disableThinking)
             {
                 Add(includeResponseFormat: false, includeThinkingControl: false);
             }
@@ -465,6 +487,13 @@ public sealed class LlamaCppClient : IDisposable
         {
             request["chat_template_kwargs"] = new { enable_thinking = false };
         }
+        else if (ServerRuntimeProbe.NormalizeRequestedEffort(options.ReasoningEffort) is { } effort
+                 && effort is "low" or "medium" or "high" or "minimal" or "xhigh")
+        {
+            // Only sent when the caller explicitly requested a non-default effort level;
+            // null / "default" omits the field so the model's own default is preserved.
+            request["reasoning_effort"] = effort;
+        }
 
         return request;
     }
@@ -524,20 +553,26 @@ public sealed class LlamaCppClient : IDisposable
         object request,
         IProgress<ChatStreamDelta>? streamProgress,
         bool abortOnLoop,
+        bool abortOnReasoningLoop,
+        RunStreamSink? streamSink,
+        int maxChannelChars,
         CancellationToken cancellationToken,
         CancellationToken manualAbortToken)
     {
         var requestJson = JsonSerializer.Serialize(request, JsonOptions);
         var contentBuilder = new StringBuilder();
         var reasoningBuilder = new StringBuilder();
-        var rawBuilder = new StringBuilder();
+        var rawBuilder = streamSink is null ? new StringBuilder() : null;
         var nonSseBuilder = new StringBuilder();
+        var effectiveMaxChannelChars = maxChannelChars > 0 ? maxChannelChars : RunStreamSink.DefaultMaxChannelChars;
         var finishReason = string.Empty;
         int? promptTokens = null;
         int? completionTokens = null;
         var loopDetected = false;
         var loopDiagnosticsSummary = string.Empty;
-        var loopState = new StreamLoopState();
+        var safetyCapReached = false;
+        var safetyCapReason = string.Empty;
+        var loopState = new StreamLoopState(abortOnReasoningLoop);
         // With ResponseHeadersRead, HttpClient.Timeout does not cover reading the body; enforce
         // the configured request timeout on the whole stream so it cannot hang indefinitely.
         using var streamTimeout = _httpClient.Timeout == Timeout.InfiniteTimeSpan ? null : new CancellationTokenSource(_httpClient.Timeout);
@@ -589,7 +624,8 @@ public sealed class LlamaCppClient : IDisposable
                     // Some OpenAI-compatible test doubles or gateways ignore stream=true
                     // and return a normal JSON body. Keep those lines so we can parse the
                     // response after the read completes instead of treating it as empty.
-                    if (rawBuilder.Length == 0 && contentBuilder.Length == 0 && reasoningBuilder.Length == 0)
+                    var hasRaw = streamSink is not null ? streamSink.RawResponseChars > 0 : rawBuilder!.Length > 0;
+                    if (!hasRaw && contentBuilder.Length == 0 && reasoningBuilder.Length == 0)
                     {
                         nonSseBuilder.AppendLine(line);
                     }
@@ -607,10 +643,42 @@ public sealed class LlamaCppClient : IDisposable
                     break;
                 }
 
-                rawBuilder.AppendLine(payload);
+                if (streamSink is not null)
+                {
+                    if (!streamSink.WriteRawPayloadLine(payload))
+                    {
+                        safetyCapReached = true;
+                        safetyCapReason = streamSink.SafetyCapReason;
+                        finishReason = SafetyCapFinishReason;
+                        streamProgress?.Report(ChatStreamDelta.LoopDetected($"Safety cap reached: {safetyCapReason}"));
+                        break;
+                    }
+                }
+                else
+                {
+                    rawBuilder!.AppendLine(payload);
+                }
 
-                finishReason = ConsumeStreamChunk(payload, contentBuilder, reasoningBuilder, finishReason, streamProgress, ref promptTokens, ref completionTokens);
-                if (abortOnLoop && loopState.TryDetect(contentBuilder, out var diagnosticsSummary))
+                finishReason = ConsumeStreamChunk(
+                    payload,
+                    contentBuilder,
+                    reasoningBuilder,
+                    streamSink,
+                    effectiveMaxChannelChars,
+                    finishReason,
+                    streamProgress,
+                    ref promptTokens,
+                    ref completionTokens,
+                    ref safetyCapReached,
+                    ref safetyCapReason);
+                if (safetyCapReached)
+                {
+                    finishReason = SafetyCapFinishReason;
+                    streamProgress?.Report(ChatStreamDelta.LoopDetected($"Safety cap reached: {safetyCapReason}"));
+                    break;
+                }
+
+                if (abortOnLoop && loopState.TryDetect(contentBuilder, reasoningBuilder, out var diagnosticsSummary))
                 {
                     loopDetected = true;
                     loopDiagnosticsSummary = diagnosticsSummary;
@@ -622,14 +690,18 @@ public sealed class LlamaCppClient : IDisposable
         }
         catch (OperationCanceledException) when (IsManualAbort(manualAbortToken, cancellationToken))
         {
+            streamSink?.Flush();
             return (true, BuildStreamingResult(
                 requestJson,
                 contentBuilder,
                 reasoningBuilder,
                 rawBuilder,
+                streamSink,
                 finishReason,
                 loopDetected,
                 loopDiagnosticsSummary,
+                safetyCapReached,
+                safetyCapReason,
                 manuallyStopped: true,
                 promptTokens: promptTokens,
                 completionTokens: completionTokens), string.Empty);
@@ -662,12 +734,15 @@ public sealed class LlamaCppClient : IDisposable
             }
         }
 
-        if (rawBuilder.Length == 0 && nonSseBuilder.Length > 0 && contentBuilder.Length == 0 && reasoningBuilder.Length == 0)
+        var rawReceivedChars = streamSink?.RawResponseChars ?? rawBuilder!.Length;
+        if (rawReceivedChars == 0 && nonSseBuilder.Length > 0 && contentBuilder.Length == 0 && reasoningBuilder.Length == 0)
         {
             try
             {
                 var fallbackText = nonSseBuilder.ToString();
                 var extracted = ExtractChatMessageContent(fallbackText);
+                var trimmedFallback = fallbackText.TrimEnd();
+                streamSink?.WriteRawText(trimmedFallback);
                 return (true, new ChatCompletionResult
                 {
                     AssistantContent = extracted.AssistantContent,
@@ -675,7 +750,11 @@ public sealed class LlamaCppClient : IDisposable
                     FinishReason = extracted.FinishReason,
                     PromptTokens = extracted.PromptTokens,
                     CompletionTokens = extracted.CompletionTokens,
-                    RawResponse = fallbackText.TrimEnd(),
+                    RawResponse = streamSink is null ? trimmedFallback : string.Empty,
+                    RawResponseChars = trimmedFallback.Length,
+                    RawResponsePath = streamSink?.RawResponsePath,
+                    ResponsePath = streamSink?.ResponsePath,
+                    ReasoningPath = streamSink?.ReasoningPath,
                     RequestJson = requestJson,
                     UsedResponseFormat = requestJson.Contains("response_format", StringComparison.Ordinal),
                     UsedThinkingControl = requestJson.Contains("chat_template_kwargs", StringComparison.Ordinal),
@@ -689,14 +768,18 @@ public sealed class LlamaCppClient : IDisposable
             }
         }
 
+        streamSink?.Flush();
         return (true, BuildStreamingResult(
             requestJson,
             contentBuilder,
             reasoningBuilder,
             rawBuilder,
+            streamSink,
             finishReason,
             loopDetected,
             loopDiagnosticsSummary,
+            safetyCapReached,
+            safetyCapReason,
             manuallyStopped: false,
             promptTokens: promptTokens,
             completionTokens: completionTokens), string.Empty);
@@ -706,14 +789,19 @@ public sealed class LlamaCppClient : IDisposable
         string requestJson,
         StringBuilder contentBuilder,
         StringBuilder reasoningBuilder,
-        StringBuilder rawBuilder,
+        StringBuilder? rawBuilder,
+        RunStreamSink? streamSink,
         string finishReason,
         bool loopDetected,
         string loopDiagnosticsSummary,
+        bool safetyCapReached,
+        string safetyCapReason,
         bool manuallyStopped,
         int? promptTokens,
         int? completionTokens)
     {
+        var inlineRaw = rawBuilder is null ? string.Empty : rawBuilder.ToString().TrimEnd();
+        var rawChars = streamSink is not null ? streamSink.RawResponseChars : inlineRaw.Length;
         return new ChatCompletionResult
         {
             AssistantContent = contentBuilder.ToString(),
@@ -723,8 +811,14 @@ public sealed class LlamaCppClient : IDisposable
             CompletionTokens = completionTokens,
             LoopDetected = loopDetected,
             LoopDiagnosticsSummary = loopDiagnosticsSummary,
+            SafetyCapReached = safetyCapReached,
+            SafetyCapReason = safetyCapReason,
             ManuallyStopped = manuallyStopped,
-            RawResponse = rawBuilder.ToString().TrimEnd(),
+            RawResponse = inlineRaw,
+            RawResponseChars = rawChars,
+            RawResponsePath = streamSink?.RawResponsePath,
+            ResponsePath = streamSink?.ResponsePath,
+            ReasoningPath = streamSink?.ReasoningPath,
             RequestJson = requestJson,
             UsedResponseFormat = requestJson.Contains("response_format", StringComparison.Ordinal),
             UsedThinkingControl = requestJson.Contains("chat_template_kwargs", StringComparison.Ordinal),
@@ -770,10 +864,14 @@ public sealed class LlamaCppClient : IDisposable
         string payloadJson,
         StringBuilder contentBuilder,
         StringBuilder reasoningBuilder,
+        RunStreamSink? streamSink,
+        int maxChannelChars,
         string finishReason,
         IProgress<ChatStreamDelta>? streamProgress,
         ref int? promptTokens,
-        ref int? completionTokens)
+        ref int? completionTokens,
+        ref bool safetyCapReached,
+        ref string safetyCapReason)
     {
         JsonDocument document;
         try
@@ -827,12 +925,40 @@ public sealed class LlamaCppClient : IDisposable
 
             if (!string.IsNullOrEmpty(reasoningPiece))
             {
+                if (streamSink is not null && !streamSink.WriteReasoningDelta(reasoningPiece))
+                {
+                    safetyCapReached = true;
+                    safetyCapReason = streamSink.SafetyCapReason;
+                    return finishReason;
+                }
+
+                if (reasoningBuilder.Length + reasoningPiece.Length > maxChannelChars)
+                {
+                    safetyCapReached = true;
+                    safetyCapReason = $"reasoning trace exceeded safety cap ({maxChannelChars:N0} chars)";
+                    return finishReason;
+                }
+
                 reasoningBuilder.Append(reasoningPiece);
                 streamProgress?.Report(ChatStreamDelta.Reasoning(reasoningPiece));
             }
 
             if (!string.IsNullOrEmpty(contentPiece))
             {
+                if (streamSink is not null && !streamSink.WriteContentDelta(contentPiece))
+                {
+                    safetyCapReached = true;
+                    safetyCapReason = streamSink.SafetyCapReason;
+                    return finishReason;
+                }
+
+                if (contentBuilder.Length + contentPiece.Length > maxChannelChars)
+                {
+                    safetyCapReached = true;
+                    safetyCapReason = $"assistant content exceeded safety cap ({maxChannelChars:N0} chars)";
+                    return finishReason;
+                }
+
                 contentBuilder.Append(contentPiece);
                 streamProgress?.Report(ChatStreamDelta.Content(contentPiece));
             }
@@ -918,18 +1044,35 @@ public sealed class LlamaCppClient : IDisposable
         return string.IsNullOrWhiteSpace(result.AssistantContent) && !string.IsNullOrWhiteSpace(result.ReasoningContent);
     }
 
-    private sealed class StreamLoopState
+    private sealed class StreamLoopState(bool abortOnReasoningLoop)
     {
-        private readonly ChannelLoopTracker _content = new();
+        private readonly ChannelLoopTracker _content = new(
+            LoopCheckMinimumChars,
+            LoopCheckIntervalChars,
+            LoopConfirmationChecksRequired,
+            OutputLoopDetector.DefaultStreamingWindowChars,
+            conservativeReasoningMode: false);
 
-        public bool TryDetect(StringBuilder contentBuilder, out string diagnosticsSummary)
+        private readonly ChannelLoopTracker _reasoning = new(
+            ReasoningLoopCheckMinimumChars,
+            ReasoningLoopCheckIntervalChars,
+            ReasoningLoopConfirmationChecksRequired,
+            OutputLoopDetector.DefaultStreamingWindowChars,
+            conservativeReasoningMode: true);
+
+        public bool TryDetect(StringBuilder contentBuilder, StringBuilder reasoningBuilder, out string diagnosticsSummary)
         {
-            // Do not abort visible reasoning_content. Qwen-style reasoning models often
-            // repeat bounded checklists while still making progress toward the final JSON;
-            // cutting that channel short harms official scores. We still stream it for the
-            // UI/report and run post-hoc diagnostics, but live interruption is limited to
-            // final assistant content loops.
             if (_content.TryDetect(contentBuilder, "assistant content", out diagnosticsSummary))
+            {
+                return true;
+            }
+
+            // Conservative live safety brake for reasoning_content: allows bounded Qwen-style
+            // checklists to finish untouched and only aborts unambiguous verbatim infinite loops
+            // so runaway thinking cannot hang for hours or exhaust memory.
+            if (abortOnReasoningLoop
+                && contentBuilder.Length == 0
+                && _reasoning.TryDetect(reasoningBuilder, "reasoning_content (thinking)", out diagnosticsSummary))
             {
                 return true;
             }
@@ -938,9 +1081,14 @@ public sealed class LlamaCppClient : IDisposable
             return false;
         }
 
-        private sealed class ChannelLoopTracker
+        private sealed class ChannelLoopTracker(
+            int minimumChars,
+            int intervalChars,
+            int defaultRequiredChecks,
+            int windowChars,
+            bool conservativeReasoningMode)
         {
-            private int _nextCheckAt = LoopCheckMinimumChars;
+            private int _nextCheckAt = minimumChars;
             private int _consecutiveSuspicions;
             private string _lastSignature = string.Empty;
 
@@ -954,10 +1102,14 @@ public sealed class LlamaCppClient : IDisposable
 
                 while (_nextCheckAt <= builder.Length)
                 {
-                    _nextCheckAt += LoopCheckIntervalChars;
+                    _nextCheckAt += intervalChars;
                 }
 
-                var diagnostics = OutputLoopDetector.Analyze(builder.ToString());
+                // O(window) tail copy instead of materializing the entire accumulated buffer.
+                var tail = ExtractTail(builder, windowChars);
+                var diagnostics = conservativeReasoningMode
+                    ? OutputLoopDetector.AnalyzeExtremeReasoningLoop(tail, windowChars)
+                    : OutputLoopDetector.AnalyzeStreamingWindow(tail, windowChars);
                 if (!diagnostics.HasSuspectedLoop)
                 {
                     _consecutiveSuspicions = 0;
@@ -972,7 +1124,10 @@ public sealed class LlamaCppClient : IDisposable
                     : 1;
                 _lastSignature = signature;
 
-                const int requiredChecks = LoopConfirmationChecksRequired;
+                var isSuffixCycle = diagnostics.Repetitions.FirstOrDefault()?.Kind == "consecutive suffix cycle";
+                var requiredChecks = conservativeReasoningMode && isSuffixCycle
+                    ? ReasoningSuffixCycleChecksRequired
+                    : defaultRequiredChecks;
                 if (_consecutiveSuspicions < requiredChecks)
                 {
                     diagnosticsSummary = string.Empty;
@@ -982,8 +1137,18 @@ public sealed class LlamaCppClient : IDisposable
                 var confirmation = requiredChecks == 1
                     ? "matched conservative runaway-list threshold"
                     : $"confirmed over {_consecutiveSuspicions} checks";
-                diagnosticsSummary = $"{label}: {diagnostics.Summary} ({confirmation})";
+                diagnosticsSummary = $"{label}: {diagnostics.Summary} ({confirmation}; total {builder.Length:N0} chars)";
                 return true;
+            }
+
+            private static string ExtractTail(StringBuilder builder, int maxChars)
+            {
+                if (builder.Length <= maxChars)
+                {
+                    return builder.ToString();
+                }
+
+                return builder.ToString(builder.Length - maxChars, maxChars);
             }
 
             private static string BuildSignature(OutputLoopDiagnostics diagnostics)

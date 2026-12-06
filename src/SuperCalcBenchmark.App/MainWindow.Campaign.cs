@@ -213,8 +213,9 @@ public partial class MainWindow
         _benchmarkCancellation = new CancellationTokenSource();
         SetBusy(true, benchmarkRunning: true);
         SetCampaignControls(running: true);
-        var streamProgress = new Progress<ChatStreamDelta>(OnStreamDelta);
+        var streamProgress = CreateThrottledStreamProgress();
         ResetResultUi(clearLog: true);
+        App.Diagnostics?.SetActiveContext($"campaign running: {items.Count} item(s) x {repeats}");
         AppendLog($"Kampagne gestartet: {items.Count} Modell/Build-Einträge × {repeats} Run(s) über AutoTuner {_autoTunerConnection.BaseUrl}.");
         AppendLog($"Request-Settings: max_tokens={baseOptions.MaxTokens}, response_format={!baseOptions.SkipResponseFormat}, disable_thinking={baseOptions.DisableThinking}, truth_audit={baseOptions.WithTruthAudit}, timeout={baseOptions.Timeout.TotalSeconds:0}s. Modell-Tuning (Kontext, Sampler, GPU) kommt aus dem AutoTuner.");
         StatusTextBlock.Text = "Kampagne läuft: AutoTuner lädt das erste Modell...";
@@ -237,6 +238,7 @@ public partial class MainWindow
                 {
                     ResetResultUi(clearLog: false);
                     StatusTextBlock.Text = $"Kampagne: {state.Item.Label} — Run {repeat}/{Math.Max(1, state.Item.Repeats)} (Run 1 + 2 + 3)...";
+                    App.Diagnostics?.SetActiveContext($"campaign: {state.Item.Label} repeat {repeat}/{Math.Max(1, state.Item.Repeats)} Run 1");
                     BeginLiveRun(Run1RawPanel, $"Run 1 — {state.Item.Label}", runNumber: 1);
                 }),
                 manualAbortTokenFactory: () =>
@@ -275,6 +277,8 @@ public partial class MainWindow
             _benchmarkCancellation = null;
             DisposeManualStopTokens();
             _activeRunNumber = 0;
+            StopLiveFlushTimer();
+            App.Diagnostics?.SetActiveContext("idle");
             SetCampaignControls(running: false);
             SetBusy(false, benchmarkRunning: false);
             StartCampaignButton.IsEnabled = _campaignModels.Count > 0;
@@ -409,7 +413,11 @@ public partial class MainWindow
         {
             Id = model.Id;
             Name = model.DisplayName;
-            Quant = model.Quant ?? ModelIdentity.Parse(model.Name).Quant;
+            var parsedIdentity = ModelIdentity.Parse(model.Name, modelPath: model.Path);
+            var (cleanModelQuant, _) = ModelIdentity.SplitMethodologyFromQuant(model.Quant);
+            Quant = !string.IsNullOrWhiteSpace(model.Quant) && !string.Equals(cleanModelQuant, ModelIdentity.UnknownQuant, StringComparison.OrdinalIgnoreCase)
+                ? (parsedIdentity.QuantWasDetected && parsedIdentity.Quant.Length > cleanModelQuant.Length ? parsedIdentity.Quant : cleanModelQuant)
+                : parsedIdentity.Quant;
             ParamsDisplay = model.ParamsB is > 0 ? $"{model.ParamsB:0.#}B" : string.Empty;
             ContextWindow = model.ContextWindow;
             DefaultRuntimeId = model.DefaultRuntimeId ?? string.Empty;

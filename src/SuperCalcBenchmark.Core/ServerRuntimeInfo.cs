@@ -93,6 +93,58 @@ public sealed class ServerRuntimeInfo
     [JsonPropertyName("specType")]
     public string? SpecType { get; init; }
 
+    /// <summary>Observed server-side reasoning effort/mode (e.g. "low", "medium", "high", "off", "default").</summary>
+    [JsonPropertyName("reasoningEffort")]
+    public string? ReasoningEffort { get; init; }
+
+    [JsonPropertyName("reasoningBudget")]
+    public int? ReasoningBudget { get; init; }
+
+    [JsonPropertyName("reasoningFormat")]
+    public string? ReasoningFormat { get; init; }
+
+    [JsonPropertyName("reasoningPreserve")]
+    public bool? ReasoningPreserve { get; init; }
+
+    [JsonPropertyName("chatTemplateKwargs")]
+    public string? ChatTemplateKwargs { get; init; }
+
+    [JsonIgnore]
+    public string? KvCacheDisplay => FormatKvCache(KvTypeK, KvTypeV);
+
+    public static string? FormatKvCache(string? kvTypeK, string? kvTypeV)
+    {
+        var k = string.IsNullOrWhiteSpace(kvTypeK) ? null : kvTypeK.Trim().ToLowerInvariant();
+        var v = string.IsNullOrWhiteSpace(kvTypeV) ? null : kvTypeV.Trim().ToLowerInvariant();
+        if (k is null && v is null)
+        {
+            return null;
+        }
+
+        if (k is not null && v is not null)
+        {
+            return string.Equals(k, v, StringComparison.OrdinalIgnoreCase) ? k : $"{k}/{v}";
+        }
+
+        return k ?? v;
+    }
+
+    public static string FormatContextSize(int? contextSize)
+    {
+        if (contextSize is not > 0)
+        {
+            return "—";
+        }
+
+        var value = contextSize.Value;
+        if (value % 1024 == 0)
+        {
+            return $"{value / 1024}k";
+        }
+
+        return value >= 1000 ? $"{value / 1000.0:0.#}k" : value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /// <summary>Server-side default sampler settings (from /props); the benchmark never overrides them.</summary>
     [JsonPropertyName("samplerSettings")]
     public string? SamplerSettings { get; init; }
