@@ -15,12 +15,13 @@ public sealed class ServerRuntimeProbe : IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsClient;
 
-    public ServerRuntimeProbe(HttpMessageHandler? handler = null, TimeSpan? timeout = null)
+    public ServerRuntimeProbe(HttpMessageHandler? handler = null, TimeSpan? timeout = null, string? apiKey = null)
     {
         _http = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: false);
         _ownsClient = handler is null;
         _http.Timeout = timeout ?? TimeSpan.FromSeconds(8);
-        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "no-key");
+        var token = string.IsNullOrWhiteSpace(apiKey) ? "no-key" : apiKey.Trim();
+        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
     public async Task<ServerRuntimeInfo> ProbeAsync(
@@ -214,6 +215,14 @@ public sealed class ServerRuntimeProbe : IDisposable
             ReasoningBudget = autoTunerRuntime?.ReasoningBudget ?? launch.ReasoningBudget ?? observed.ReasoningBudget,
             ReasoningFormat = FirstNonEmpty(autoTunerRuntime?.ReasoningFormat, launch.ReasoningFormat, observed.ReasoningFormat),
             ReasoningPreserve = autoTunerRuntime?.ReasoningPreserve ?? launch.ReasoningPreserve,
+            ReasoningBudgetMessage = FirstNonEmpty(autoTunerRuntime?.ReasoningBudgetMessage, launch.ReasoningBudgetMessage),
+            ExpertUsedCount = autoTunerRuntime?.ExpertUsedCount,
+            IndexerTopK = autoTunerRuntime?.IndexerTopK,
+            YarnAttnFactor = autoTunerRuntime?.YarnAttnFactor ?? launch.YarnAttnFactor,
+            LoadMode = FirstNonEmpty(autoTunerRuntime?.LoadMode, launch.LoadMode),
+            NCpuMoe = autoTunerRuntime?.NCpuMoe ?? launch.NCpuMoe,
+            MoeCacheMib = autoTunerRuntime?.MoeCacheMib ?? launch.MoeCacheMib,
+            MoeCacheHostMib = autoTunerRuntime?.MoeCacheHostMib ?? launch.MoeCacheHostMib,
             ChatTemplateKwargs = FirstNonEmpty(autoTunerRuntime?.ChatTemplateKwargs, launch.ChatTemplateKwargs),
             DraftModel = FirstNonEmpty(autoTunerRuntime?.DraftModel, launch.DraftModel),
             MmProj = FirstNonEmpty(autoTunerRuntime?.MmProj, launch.MmProj),
@@ -318,6 +327,12 @@ public sealed class ServerRuntimeProbe : IDisposable
         public int? ReasoningBudget { get; set; }
         public string? ReasoningFormat { get; set; }
         public bool? ReasoningPreserve { get; set; }
+        public string? ReasoningBudgetMessage { get; set; }
+        public double? YarnAttnFactor { get; set; }
+        public string? LoadMode { get; set; }
+        public int? NCpuMoe { get; set; }
+        public int? MoeCacheMib { get; set; }
+        public int? MoeCacheHostMib { get; set; }
         public string? ChatTemplateKwargs { get; set; }
         public string? DraftModel { get; set; }
         public string? MmProj { get; set; }
@@ -434,6 +449,24 @@ public sealed class ServerRuntimeProbe : IDisposable
                     }
                 case "--reasoning-preserve":
                     result.ReasoningPreserve = true;
+                    break;
+                case "--reasoning-budget-message":
+                    result.ReasoningBudgetMessage = Take();
+                    break;
+                case "--yarn-attn-factor":
+                    result.YarnAttnFactor = ParseDouble(Take());
+                    break;
+                case "--load-mode":
+                    result.LoadMode = Take()?.Trim().ToLowerInvariant();
+                    break;
+                case "--n-cpu-moe":
+                    result.NCpuMoe = ParseInt(Take());
+                    break;
+                case "--moe-cache-mib":
+                    result.MoeCacheMib = ParseInt(Take());
+                    break;
+                case "--moe-cache-host-mib":
+                    result.MoeCacheHostMib = ParseInt(Take());
                     break;
                 case "--chat-template-kwargs":
                     {
@@ -581,6 +614,9 @@ public sealed class ServerRuntimeProbe : IDisposable
 
     private static int? ParseInt(string? value)
         => int.TryParse(value, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
+
+    private static double? ParseDouble(string? value)
+        => double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed) && double.IsFinite(parsed) ? parsed : null;
 
     // ---- endpoint readers ------------------------------------------------------------
 

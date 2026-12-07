@@ -491,6 +491,7 @@ internal static class Program
         Console.WriteLine($"AutoTuner {health.Version} ({health.Service}, {health.Status}) at {connection.BaseUrl} [{connection.Source}]");
 
         var what = (args.GetNullable("--list") ?? args.GetNullable("--show") ?? "all").Trim().ToLowerInvariant();
+        var settingsModel = args.GetNullable("--settings") ?? (what == "settings" ? args.GetNullable("--model") : null);
         if (what is "all" or "models")
         {
             var models = await client.GetModelsAsync();
@@ -502,6 +503,8 @@ internal static class Program
                 if (!string.IsNullOrWhiteSpace(model.Quant)) detail.Add(model.Quant!);
                 if (model.ParamsB is > 0) detail.Add($"{model.ParamsB:0.#}B");
                 if (model.ContextWindow > 0) detail.Add($"ctx {model.ContextWindow}");
+                if (model.IsMoe && model.ExpertUsedCountDefault is > 0 && model.ExpertCount is > 0) detail.Add($"MoE {model.ExpertUsedCountDefault}/{model.ExpertCount}");
+                if (model.IndexerTopKDefault is > 0) detail.Add($"QSA {model.IndexerTopKDefault}");
                 if (!string.IsNullOrWhiteSpace(model.DefaultRuntimeId)) detail.Add("runtime " + model.DefaultRuntimeId);
                 var state = model.Runnable ? string.Empty : $"  [not runnable: {model.UnavailableReason}]";
                 Console.WriteLine($"  {model.Id}  {model.Name}  ({string.Join(", ", detail)}){state}");
@@ -528,6 +531,35 @@ internal static class Program
             {
                 Console.WriteLine("Runtime: " + status.ToRuntimeInfo(health.Version).Summary());
             }
+
+            var mem = status.Memory?.FormatSummary();
+            if (!string.IsNullOrWhiteSpace(mem))
+            {
+                Console.WriteLine("Memory:  " + mem);
+            }
+        }
+
+        if (what == "settings" || !string.IsNullOrWhiteSpace(settingsModel))
+        {
+            var snapshot = await client.GetSettingsAsync(settingsModel);
+            Console.WriteLine();
+            Console.WriteLine($"Settings for {snapshot.ModelName ?? snapshot.ModelId} (mode={snapshot.Mode ?? "?"}, slot={snapshot.ProfileSlot ?? "?"}, target={snapshot.PerformanceTarget ?? "?"}, runtime={snapshot.RuntimeId ?? "-"}):");
+            if (snapshot.Memory is not null)
+            {
+                var mem = snapshot.Memory.FormatSummary();
+                if (!string.IsNullOrWhiteSpace(mem)) Console.WriteLine("  Memory: " + mem);
+            }
+
+            if (snapshot.Values is not null)
+            {
+                foreach (var key in new[] { "ctx", "cache_k", "cache_v", "ngl", "n_cpu_moe", "load_mode", "expert_used_count", "indexer_top_k", "yarn_attn_factor", "reasoning", "reasoning_format", "think_budget", "reasoning_preserve" })
+                {
+                    if (snapshot.Values.TryGetValue(key, out var val))
+                    {
+                        Console.WriteLine($"  {key} = {val.GetRawText()}");
+                    }
+                }
+            }
         }
 
         return 0;
@@ -548,6 +580,8 @@ internal static class Program
         }
 
         var modelsArgument = args.GetNullable("--models") ?? args.GetNullable("--model");
+        var cliSettings = ParseSettingsJson(args.GetNullable("--autotuner-settings"));
+        var cliForceRestart = args.Has("--force-restart");
         if (!string.IsNullOrWhiteSpace(modelsArgument))
         {
             var requestedModels = modelsArgument.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -564,7 +598,7 @@ internal static class Program
 
             if (connection is null)
             {
-                items.AddRange(requestedModels.Select(model => new CampaignItem { ModelId = model, ModelName = model, Repeats = repeats, QuantOverride = itemQuant }));
+                items.AddRange(requestedModels.Select(model => new CampaignItem { ModelId = model, ModelName = model, Repeats = repeats, QuantOverride = itemQuant, Settings = cliSettings, ForceRestart = cliForceRestart }));
             }
             else
             {
@@ -597,7 +631,9 @@ internal static class Program
                             RuntimeId = runtime?.Id,
                             RuntimeLabel = runtime?.DisplayLabel,
                             Repeats = repeats,
-                            QuantOverride = itemQuant
+                            QuantOverride = itemQuant,
+                            Settings = cliSettings is null ? null : new Dictionary<string, object?>(cliSettings, StringComparer.Ordinal),
+                            ForceRestart = cliForceRestart
                         });
                     }
                 }
@@ -726,6 +762,16 @@ internal static class Program
         {
             string? Read(string name) => item.TryGetProperty(name, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String ? value.GetString() : null;
             var modelId = Read("modelId") ?? Read("model_id") ?? Read("model") ?? throw new ArgumentException("Plan item without modelId.");
+            Dictionary<string, object?>? settings = null;
+            if ((item.TryGetProperty("settings", out var settingsEl) || item.TryGetProperty("overrides", out settingsEl))
+                && settingsEl.ValueKind == System.Text.Json.JsonValueKind.Object)
+            {
+                settings = JsonObjectToDictionary(settingsEl);
+            }
+
+            var forceRestart = (item.TryGetProperty("forceRestart", out var frEl) || item.TryGetProperty("force_restart", out frEl))
+                && frEl.ValueKind == System.Text.Json.JsonValueKind.True;
+
             yield return new CampaignItem
             {
                 ModelId = modelId,
@@ -733,9 +779,46 @@ internal static class Program
                 RuntimeId = Read("runtimeId") ?? Read("runtime_id") ?? Read("runtime"),
                 RuntimeLabel = Read("runtimeLabel"),
                 Repeats = item.TryGetProperty("repeats", out var repeats) && repeats.TryGetInt32(out var count) ? Math.Max(1, count) : defaultRepeats,
-                QuantOverride = Read("quant")
+                QuantOverride = Read("quant"),
+                Settings = settings,
+                ForceRestart = forceRestart
             };
         }
+    }
+
+    private static Dictionary<string, object?>? ParseSettingsJson(string? rawJson)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson))
+        {
+            return null;
+        }
+
+        using var doc = System.Text.Json.JsonDocument.Parse(rawJson);
+        if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+        {
+            throw new ArgumentException("--autotuner-settings must be a JSON object, e.g. '{\"expert_used_count\":12}'.");
+        }
+
+        return JsonObjectToDictionary(doc.RootElement);
+    }
+
+    private static Dictionary<string, object?> JsonObjectToDictionary(System.Text.Json.JsonElement obj)
+    {
+        var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var prop in obj.EnumerateObject())
+        {
+            dict[prop.Name] = prop.Value.ValueKind switch
+            {
+                System.Text.Json.JsonValueKind.String => prop.Value.GetString(),
+                System.Text.Json.JsonValueKind.True => true,
+                System.Text.Json.JsonValueKind.False => false,
+                System.Text.Json.JsonValueKind.Null => null,
+                System.Text.Json.JsonValueKind.Number => prop.Value.TryGetInt64(out var l) ? l : prop.Value.GetDouble(),
+                _ => prop.Value.Clone()
+            };
+        }
+
+        return dict;
     }
 
     /// <summary>
@@ -1329,7 +1412,7 @@ internal static class Program
         Console.WriteLine("  rescore-archive             Re-parse and re-score archived runs from local Runs/ artifacts after parser updates (dry-run default)");
         Console.WriteLine("  backfill-archive-metrics    Explicitly backfill non-scoring diagnostics (dry-run by default)");
         Console.WriteLine("  parse-audit      Re-parse every local run.json with the current parser and report changes (local only)");
-        Console.WriteLine("  autotuner        Show AutoTuner control-API models, llama-server builds and status (--list models|runtimes|status)");
+        Console.WriteLine("  autotuner        Show AutoTuner control-API models, builds, status, and v5.7.3+ settings (--list models|runtimes|status|settings [--model <id>])");
         Console.WriteLine("  runtime-probe    Show which engine/backend/build serves --server and how it was detected (--json for details)");
         Console.WriteLine("  campaign         Benchmark several models × llama-server builds via the AutoTuner (--models a,b --runtimes vulkan,hip --repeats N)");
         Console.WriteLine("  compare          Build an HTML comparison (bar + radar) from archived runs");
@@ -1381,7 +1464,9 @@ internal static class Program
         Console.WriteLine("  --autotuner-token <key>    Default: sidecar or AUTOTUNER_API_KEY");
         Console.WriteLine("  --models <a,b,c>           campaign: AutoTuner model ids/names (substring match allowed)");
         Console.WriteLine("  --runtimes <ids|backends|all|default>  campaign: llama-server builds per model, e.g. vulkan,hip");
-        Console.WriteLine("  --plan <file.json>         campaign: explicit items [{modelId, runtimeId, repeats, quant}]");
+        Console.WriteLine("  --plan <file.json>         campaign: explicit items [{modelId, runtimeId, repeats, quant, settings?, forceRestart?}]");
+        Console.WriteLine("  --autotuner-settings <json>  campaign: optional AutoTuner v5.7.3+ settings patch applied on /api/v1/switch");
+        Console.WriteLine("  --force-restart            campaign: force llama-server restart even if the same model+runtime is active");
         Console.WriteLine("  --repeats <n>              campaign: runs per model × build (each archived, repeat group per item)");
         Console.WriteLine("  --stop-on-error            campaign: abort the campaign when a model fails to load or run");
         Console.WriteLine("  --keep-server              campaign: leave the last model loaded in the AutoTuner");

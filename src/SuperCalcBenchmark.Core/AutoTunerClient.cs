@@ -20,16 +20,21 @@ public sealed class AutoTunerConnection
 
 /// <summary>
 /// Locates the AutoTuner control API: explicit values win, then the environment
-/// (<c>AUTOTUNER_API_URL</c>/<c>AUTOTUNER_API_KEY</c>), then the sidecar file the AutoTuner
-/// writes while its API is enabled (<c>&lt;home&gt;/.autotuner/control_api.json</c>, or
-/// <c>AUTOTUNER_DATA_DIR/control_api.json</c>).
+/// (<c>AUTOTUNER_API_URL</c>/<c>AUTOTUNER_API_KEY</c> or
+/// <c>AUTOTUNER_CONTROL_API_PORT</c>/<c>AUTOTUNER_CONTROL_API_KEY</c>), then the sidecar file
+/// the AutoTuner writes while its API is enabled (<c>&lt;home&gt;/.autotuner/control_api.json</c>,
+/// or <c>AUTOTUNER_DATA_DIR/control_api.json</c>).
 /// </summary>
 public static class AutoTunerDiscovery
 {
     public const string UrlEnvironmentVariable = "AUTOTUNER_API_URL";
     public const string KeyEnvironmentVariable = "AUTOTUNER_API_KEY";
+    public const string ControlPortEnvironmentVariable = "AUTOTUNER_CONTROL_API_PORT";
+    public const string ControlKeyEnvironmentVariable = "AUTOTUNER_CONTROL_API_KEY";
+    public const string ControlEnabledEnvironmentVariable = "AUTOTUNER_CONTROL_API_ENABLED";
     public const string DataDirEnvironmentVariable = "AUTOTUNER_DATA_DIR";
     public const string SidecarFileName = "control_api.json";
+    private const long MaxSidecarBytes = 64 * 1024;
 
     public static string DefaultSidecarPath
     {
@@ -45,32 +50,72 @@ public static class AutoTunerDiscovery
         }
     }
 
+    /// <summary>Trims trailing slashes and strips a trailing <c>/v1</c> OpenAI suffix so control endpoints resolve cleanly.</summary>
+    public static string NormalizeBaseUrl(string url)
+    {
+        var trimmed = (url ?? string.Empty).Trim().TrimEnd('/');
+        if (trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^3].TrimEnd('/');
+        }
+
+        return trimmed;
+    }
+
     public static AutoTunerConnection? Discover(string? manualUrl = null, string? manualToken = null, string? sidecarPath = null)
     {
+        var hasManual = !string.IsNullOrWhiteSpace(manualUrl) || !string.IsNullOrWhiteSpace(manualToken);
+        var envEnabled = ParseEnvBool(Environment.GetEnvironmentVariable(ControlEnabledEnvironmentVariable));
+        if (!hasManual && envEnabled == false)
+        {
+            return null;
+        }
+
         var envUrl = Environment.GetEnvironmentVariable(UrlEnvironmentVariable);
-        var envKey = Environment.GetEnvironmentVariable(KeyEnvironmentVariable);
+        var envPortRaw = Environment.GetEnvironmentVariable(ControlPortEnvironmentVariable);
+        var envPortUrl = int.TryParse(envPortRaw?.Trim(), out var envPort) && envPort is >= 1024 and <= 65535
+            ? $"http://127.0.0.1:{envPort}"
+            : null;
+        var envKey = FirstNonEmpty(
+            Environment.GetEnvironmentVariable(KeyEnvironmentVariable),
+            Environment.GetEnvironmentVariable(ControlKeyEnvironmentVariable));
         var sidecar = ReadSidecar(sidecarPath ?? DefaultSidecarPath);
 
-        var url = FirstNonEmpty(manualUrl, envUrl, sidecar?.BaseUrl);
+        var url = FirstNonEmpty(manualUrl, envUrl, envPortUrl, sidecar?.BaseUrl);
         var token = FirstNonEmpty(manualToken, envKey, sidecar?.Token);
         if (string.IsNullOrWhiteSpace(url))
         {
             return null;
         }
 
-        var source = !string.IsNullOrWhiteSpace(manualUrl) || !string.IsNullOrWhiteSpace(manualToken)
+        var source = hasManual
             ? "manual"
-            : !string.IsNullOrWhiteSpace(envUrl) || !string.IsNullOrWhiteSpace(envKey)
+            : !string.IsNullOrWhiteSpace(envUrl) || !string.IsNullOrWhiteSpace(envPortUrl) || !string.IsNullOrWhiteSpace(envKey)
                 ? "environment"
                 : "sidecar";
 
         return new AutoTunerConnection
         {
-            BaseUrl = url.TrimEnd('/'),
+            BaseUrl = NormalizeBaseUrl(url),
             Token = token ?? string.Empty,
             Source = source,
             Version = sidecar?.Version,
             SidecarPath = sidecar?.Path
+        };
+    }
+
+    private static bool? ParseEnvBool(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "1" or "true" or "yes" or "on" => true,
+            "0" or "false" or "no" or "off" => false,
+            _ => null
         };
     }
 
@@ -92,9 +137,19 @@ public static class AutoTunerDiscovery
                 return null;
             }
 
+            if (new FileInfo(path).Length > MaxSidecarBytes)
+            {
+                return null;
+            }
+
             using var document = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            if (root.TryGetProperty("schema", out var schemaElement) && schemaElement.TryGetInt32(out var schema) && schema != 1)
             {
                 return null;
             }
@@ -109,7 +164,7 @@ public static class AutoTunerDiscovery
             return new Sidecar
             {
                 Enabled = enabled,
-                BaseUrl = enabled ? baseUrl : null,
+                BaseUrl = enabled && !string.IsNullOrWhiteSpace(baseUrl) ? NormalizeBaseUrl(baseUrl) : null,
                 Token = enabled && root.TryGetProperty("token", out var tokenElement) && tokenElement.ValueKind == JsonValueKind.String ? tokenElement.GetString() : null,
                 Version = root.TryGetProperty("version", out var versionElement) && versionElement.ValueKind == JsonValueKind.String ? versionElement.GetString() : null,
                 Path = path
@@ -163,6 +218,13 @@ public sealed class AutoTunerModel
     [JsonPropertyName("size_bytes")] public long? SizeBytes { get; init; }
     [JsonPropertyName("family")] public string? Family { get; init; }
     [JsonPropertyName("architecture")] public string? Architecture { get; init; }
+    [JsonPropertyName("input")] public List<string>? Input { get; init; }
+    [JsonPropertyName("is_moe")] public bool IsMoe { get; init; }
+    [JsonPropertyName("expert_count")] public int? ExpertCount { get; init; }
+    [JsonPropertyName("expert_used_count_default")] public int? ExpertUsedCountDefault { get; init; }
+    [JsonPropertyName("expert_used_count_overridable")] public bool ExpertUsedCountOverridable { get; init; }
+    [JsonPropertyName("indexer_top_k_default")] public int? IndexerTopKDefault { get; init; }
+    [JsonPropertyName("indexer_kpool")] public int? IndexerKpool { get; init; }
 
     [JsonIgnore]
     public string DisplayName => string.IsNullOrWhiteSpace(Name) ? Id : Name;
@@ -175,6 +237,7 @@ public sealed class AutoTunerRuntime
     [JsonPropertyName("server_binary")] public string? ServerBinary { get; init; }
     [JsonPropertyName("backend")] public string Backend { get; init; } = ServerRuntimeInfo.UnknownValue;
     [JsonPropertyName("build")] public string? Build { get; init; }
+    [JsonPropertyName("build_number")] public int? BuildNumber { get; init; }
     [JsonPropertyName("build_info")] public string? BuildInfo { get; init; }
     [JsonPropertyName("is_default")] public bool IsDefault { get; init; }
     [JsonPropertyName("available")] public bool Available { get; init; } = true;
@@ -189,11 +252,67 @@ public sealed class AutoTunerStatusModel
     [JsonPropertyName("id")] public string? Id { get; init; }
     [JsonPropertyName("name")] public string? Name { get; init; }
     [JsonPropertyName("path")] public string? Path { get; init; }
+    [JsonPropertyName("quant")] public string? Quant { get; init; }
     [JsonPropertyName("ftype")] public string? Ftype { get; init; }
     [JsonPropertyName("params_b")] public double? ParamsB { get; init; }
     [JsonPropertyName("size_bytes")] public long? SizeBytes { get; init; }
+    [JsonPropertyName("architecture")] public string? Architecture { get; init; }
     [JsonPropertyName("draft_model_path")] public string? DraftModelPath { get; init; }
     [JsonPropertyName("mmproj_path")] public string? MmProjPath { get; init; }
+    [JsonPropertyName("profile")] public string? Profile { get; init; }
+    [JsonPropertyName("profile_file")] public string? ProfileFile { get; init; }
+}
+
+public sealed class AutoTunerMemoryPool
+{
+    [JsonPropertyName("total_used_gb")] public double? TotalUsedGb { get; init; }
+    [JsonPropertyName("free_capacity_gb")] public double? FreeCapacityGb { get; init; }
+    [JsonPropertyName("hardware_total_gb")] public double? HardwareTotalGb { get; init; }
+    [JsonPropertyName("headroom_gb")] public double? HeadroomGb { get; init; }
+    [JsonPropertyName("overflow")] public bool? Overflow { get; init; }
+}
+
+public sealed class AutoTunerMemoryBreakdown
+{
+    [JsonPropertyName("unified_memory")] public bool UnifiedMemory { get; init; }
+    [JsonPropertyName("vram")] public AutoTunerMemoryPool? Vram { get; init; }
+    [JsonPropertyName("ram")] public AutoTunerMemoryPool? Ram { get; init; }
+    [JsonPropertyName("unified_total_used_gb")] public double? UnifiedTotalUsedGb { get; init; }
+    [JsonPropertyName("unified_capacity_gb")] public double? UnifiedCapacityGb { get; init; }
+    [JsonPropertyName("disk_backed_moe_gb")] public double? DiskBackedMoeGb { get; init; }
+
+    public string FormatSummary()
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        string Fmt(double? value) => value.HasValue ? value.Value.ToString("0.0", inv) : "?";
+        var parts = new List<string>();
+        if (UnifiedMemory && UnifiedTotalUsedGb.HasValue)
+        {
+            var overflow = Vram?.Overflow == true || Ram?.Overflow == true ? " [OVERFLOW]" : string.Empty;
+            parts.Add($"Unified {Fmt(UnifiedTotalUsedGb)}/{Fmt(UnifiedCapacityGb)} GB{overflow}");
+        }
+        else
+        {
+            if (Vram?.TotalUsedGb is double vramUsed)
+            {
+                var cap = Vram.FreeCapacityGb ?? Vram.HardwareTotalGb;
+                parts.Add($"VRAM {Fmt(vramUsed)}/{Fmt(cap)} GB{(Vram.Overflow == true ? " [OVERFLOW]" : string.Empty)}");
+            }
+
+            if (Ram?.TotalUsedGb is > 0)
+            {
+                var cap = Ram.FreeCapacityGb ?? Ram.HardwareTotalGb;
+                parts.Add($"RAM {Fmt(Ram.TotalUsedGb)}/{Fmt(cap)} GB{(Ram.Overflow == true ? " [OVERFLOW]" : string.Empty)}");
+            }
+        }
+
+        if (DiskBackedMoeGb is > 0)
+        {
+            parts.Add($"SSD-MoE {Fmt(DiskBackedMoeGb)} GB");
+        }
+
+        return string.Join(" · ", parts);
+    }
 }
 
 public sealed class AutoTunerLaunch
@@ -210,21 +329,68 @@ public sealed class AutoTunerLaunch
     [JsonPropertyName("spec_type")] public string? SpecType { get; init; }
     [JsonPropertyName("draft_n_max")] public int? DraftNMax { get; init; }
     [JsonPropertyName("main_gpu")] public int? MainGpu { get; init; }
+    [JsonPropertyName("tensor_split")] public string? TensorSplit { get; init; }
     [JsonPropertyName("parallel")] public int? Parallel { get; init; }
     [JsonPropertyName("thinking")] public bool? Thinking { get; init; }
     [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; init; }
     [JsonPropertyName("reasoning_budget")] public int? ReasoningBudget { get; init; }
+    [JsonPropertyName("reasoning_budget_message")] public string? ReasoningBudgetMessage { get; init; }
     [JsonPropertyName("reasoning_format")] public string? ReasoningFormat { get; init; }
+    [JsonPropertyName("reasoning_preserve")] public bool? ReasoningPreserve { get; init; }
     [JsonPropertyName("profile")] public string? Profile { get; init; }
     [JsonPropertyName("performance_target")] public string? PerformanceTarget { get; init; }
+    [JsonPropertyName("mode")] public string? Mode { get; init; }
+    [JsonPropertyName("load_mode")] public string? LoadMode { get; init; }
+    [JsonPropertyName("n_cpu_moe")] public int? NCpuMoe { get; init; }
+    [JsonPropertyName("port")] public int? Port { get; init; }
+    [JsonPropertyName("expert_used_count")] public int? ExpertUsedCount { get; init; }
+    [JsonPropertyName("expert_used_count_default")] public int? ExpertUsedCountDefault { get; init; }
+    [JsonPropertyName("indexer_top_k")] public int? IndexerTopK { get; init; }
+    [JsonPropertyName("indexer_top_k_default")] public int? IndexerTopKDefault { get; init; }
+    [JsonPropertyName("indexer_kpool")] public int? IndexerKpool { get; init; }
+    [JsonPropertyName("yarn_attn_factor")] public double? YarnAttnFactor { get; init; }
+    [JsonPropertyName("moe_cache_mib")] public int? MoeCacheMib { get; init; }
+    [JsonPropertyName("moe_cache_host_mib")] public int? MoeCacheHostMib { get; init; }
+    [JsonPropertyName("moe_cache_cpu_share")] public double? MoeCacheCpuShare { get; init; }
+    [JsonPropertyName("swa_full")] public bool? SwaFull { get; init; }
+    [JsonPropertyName("backend_sampling")] public bool? BackendSampling { get; init; }
+    [JsonPropertyName("kv_unified")] public string? KvUnified { get; init; }
+    [JsonPropertyName("chat_agent")] public string? ChatAgent { get; init; }
+    [JsonPropertyName("no_warmup")] public bool? NoWarmup { get; init; }
+    [JsonPropertyName("sleep_idle_seconds")] public int? SleepIdleSeconds { get; init; }
+    [JsonPropertyName("rope_scaling")] public bool? RopeScaling { get; init; }
+    [JsonPropertyName("rope_scale_factor")] public double? RopeScaleFactor { get; init; }
+    [JsonPropertyName("sampling")] public Dictionary<string, JsonElement>? Sampling { get; init; }
 }
 
 public sealed class AutoTunerDevice
 {
     [JsonPropertyName("index")] public int? Index { get; init; }
     [JsonPropertyName("name")] public string? Name { get; init; }
+    [JsonPropertyName("vendor")] public string? Vendor { get; init; }
     [JsonPropertyName("backend")] public string? Backend { get; init; }
+    [JsonPropertyName("device")] public string? Device { get; init; }
     [JsonPropertyName("vram_mb")] public long? VramMb { get; init; }
+    [JsonPropertyName("free_vram_mb")] public long? FreeVramMb { get; init; }
+}
+
+public sealed class AutoTunerSettingsSnapshot
+{
+    [JsonPropertyName("model_id")] public string ModelId { get; init; } = string.Empty;
+    [JsonPropertyName("model_name")] public string? ModelName { get; init; }
+    [JsonPropertyName("architecture")] public string? Architecture { get; init; }
+    [JsonPropertyName("profile")] public string? Profile { get; init; }
+    [JsonPropertyName("runtime_id")] public string? RuntimeId { get; init; }
+    [JsonPropertyName("performance_target")] public string? PerformanceTarget { get; init; }
+    [JsonPropertyName("profile_slot")] public string? ProfileSlot { get; init; }
+    [JsonPropertyName("mode")] public string? Mode { get; init; }
+    [JsonPropertyName("values")] public Dictionary<string, JsonElement>? Values { get; init; }
+    [JsonPropertyName("launch_options")] public Dictionary<string, JsonElement>? LaunchOptions { get; init; }
+    [JsonPropertyName("memory")] public AutoTunerMemoryBreakdown? Memory { get; init; }
+    [JsonPropertyName("capabilities")] public Dictionary<string, JsonElement>? Capabilities { get; init; }
+    [JsonPropertyName("command_preview")] public List<string>? CommandPreview { get; init; }
+    [JsonPropertyName("restarted")] public bool? Restarted { get; init; }
+    [JsonPropertyName("status")] public AutoTunerStatus? Status { get; init; }
 }
 
 public sealed class AutoTunerStatus
@@ -241,13 +407,15 @@ public sealed class AutoTunerStatus
     [JsonPropertyName("backend_api_key")] public string? BackendApiKey { get; init; }
     [JsonPropertyName("pid")] public int? Pid { get; init; }
     [JsonPropertyName("active_runtime")] public string? ActiveRuntime { get; init; }
+    [JsonPropertyName("default_runtime_id")] public string? DefaultRuntimeId { get; init; }
     [JsonPropertyName("log_path")] public string? LogPath { get; init; }
     [JsonPropertyName("runtime")] public AutoTunerRuntime? Runtime { get; init; }
     [JsonPropertyName("model")] public AutoTunerStatusModel? Model { get; init; }
     [JsonPropertyName("launch")] public AutoTunerLaunch? Launch { get; init; }
-    [JsonPropertyName("devices")] public List<AutoTunerDevice> Devices { get; init; } = [];
-    [JsonPropertyName("env")] public Dictionary<string, string> Environment { get; init; } = new(StringComparer.OrdinalIgnoreCase);
-    [JsonPropertyName("command_line")] public List<string> CommandLine { get; init; } = [];
+    [JsonPropertyName("memory")] public AutoTunerMemoryBreakdown? Memory { get; init; }
+    [JsonPropertyName("devices")] public List<AutoTunerDevice>? Devices { get; init; } = [];
+    [JsonPropertyName("env")] public Dictionary<string, string>? Environment { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    [JsonPropertyName("command_line")] public List<string>? CommandLine { get; init; } = [];
 
     [JsonIgnore]
     public bool IsReady => Ready ?? string.Equals(Status, "ready", StringComparison.OrdinalIgnoreCase);
@@ -267,6 +435,20 @@ public sealed class AutoTunerStatus
             backend = RuntimeKeys.NormalizeBackend(runtime.Label);
         }
 
+        var devices = Devices ?? [];
+        var commandLine = CommandLine ?? [];
+        var environment = Environment is null
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(Environment, StringComparer.OrdinalIgnoreCase);
+
+        // AutoTuner v5.7.3+ always populates reasoning_effort ("auto"), reasoning_format ("auto"),
+        // and reasoning_budget (-1 = unlimited) in status.launch. Normalize those sentinels so they
+        // never shadow launch.thinking == false or direct CLI / /props observations.
+        var normalizedEffort = NormalizeAutoSentinel(Launch?.ReasoningEffort);
+        var reasoningEffort = normalizedEffort ?? (Launch?.Thinking == false ? "off" : null);
+        var reasoningFormat = NormalizeAutoSentinel(Launch?.ReasoningFormat);
+        int? reasoningBudget = Launch?.ReasoningBudget is >= 0 ? Launch.ReasoningBudget : null;
+
         return new ServerRuntimeInfo
         {
             Engine = "llama.cpp",
@@ -274,14 +456,14 @@ public sealed class AutoTunerStatus
             Backend = backend,
             BackendSource = backend == ServerRuntimeInfo.UnknownValue ? ServerRuntimeInfo.UnknownValue : "autotuner",
             BackendDetail = runtime?.Label,
-            Devices = Devices.Where(d => !string.IsNullOrWhiteSpace(d.Name)).Select(d => d.VramMb is > 0 ? $"{d.Name} ({d.VramMb} MB)" : d.Name!).ToList(),
+            Devices = devices.Where(d => !string.IsNullOrWhiteSpace(d.Name)).Select(d => d.VramMb is > 0 ? $"{d.Name} ({d.VramMb} MB)" : d.Name!).ToList(),
             ServerBinary = runtime?.ServerBinary,
             RuntimeLabel = runtime?.Label,
             ProcessId = Pid,
-            CommandLine = CommandLine.Count == 0 ? null : LocalProcessInspector.Redact(string.Join(' ', CommandLine.Select(a => a.Contains(' ') ? "\"" + a + "\"" : a))),
+            CommandLine = commandLine.Count == 0 ? null : LocalProcessInspector.Redact(string.Join(' ', commandLine.Select(a => a.Contains(' ') ? "\"" + a + "\"" : a))),
             ModelPath = Model?.Path,
             ModelAlias = Alias,
-            ModelFtype = Model?.Ftype,
+            ModelFtype = !string.IsNullOrWhiteSpace(Model?.Ftype) ? Model.Ftype : Model?.Quant,
             ContextSize = Launch?.CtxSize,
             GpuLayers = Launch?.GpuLayers,
             Threads = Launch?.Threads,
@@ -293,22 +475,60 @@ public sealed class AutoTunerStatus
             KvTypeV = Launch?.KvTypeV,
             FlashAttention = Launch?.FlashAttention,
             SpecType = Launch?.SpecType,
-            ReasoningEffort = !string.IsNullOrWhiteSpace(Launch?.ReasoningEffort)
-                ? Launch.ReasoningEffort.Trim().ToLowerInvariant()
-                : (Launch?.Thinking == false ? "off" : null),
-            ReasoningBudget = Launch?.ReasoningBudget,
-            ReasoningFormat = Launch?.ReasoningFormat,
+            ReasoningEffort = reasoningEffort,
+            ReasoningBudget = reasoningBudget,
+            ReasoningFormat = reasoningFormat,
+            ReasoningPreserve = Launch?.ReasoningPreserve,
+            ReasoningBudgetMessage = string.IsNullOrWhiteSpace(Launch?.ReasoningBudgetMessage) ? null : Launch.ReasoningBudgetMessage.Trim(),
+            ExpertUsedCount = Launch?.ExpertUsedCount is > 0 ? Launch.ExpertUsedCount : null,
+            IndexerTopK = Launch?.IndexerTopK is > 0 ? Launch.IndexerTopK : null,
+            YarnAttnFactor = Launch?.YarnAttnFactor is > 0 ? Launch.YarnAttnFactor : null,
+            LoadMode = NormalizeAutoSentinel(Launch?.LoadMode),
+            NCpuMoe = Launch?.NCpuMoe is > 0 ? Launch.NCpuMoe : null,
+            MoeCacheMib = Launch?.MoeCacheMib is > 0 ? Launch.MoeCacheMib : null,
+            MoeCacheHostMib = Launch?.MoeCacheHostMib is > 0 ? Launch.MoeCacheHostMib : null,
+            SamplerSettings = FormatSamplingDict(Launch?.Sampling),
             DraftModel = Model?.DraftModelPath,
             MmProj = Model?.MmProjPath,
-            Environment = new Dictionary<string, string>(Environment, StringComparer.OrdinalIgnoreCase),
+            Environment = environment,
             AutoTunerVersion = autoTunerVersion,
             AutoTunerModelId = ActiveModel ?? Model?.Id,
             AutoTunerRuntimeId = runtime?.Id ?? ActiveRuntime,
-            AutoTunerProfile = Launch?.Profile,
+            AutoTunerProfile = Launch?.Profile ?? Model?.Profile,
             AutoTunerPerformanceTarget = Launch?.PerformanceTarget,
             ProbedAt = DateTimeOffset.UtcNow,
             ProbeNotes = string.IsNullOrWhiteSpace(LogPath) ? [] : [$"autotuner server log: {LogPath}"]
         };
+    }
+
+    private static string? NormalizeAutoSentinel(string? value)
+    {
+        var trimmed = (value ?? string.Empty).Trim().ToLowerInvariant();
+        if (trimmed.Length == 0 || trimmed is "auto" or "default")
+        {
+            return null;
+        }
+
+        return trimmed;
+    }
+
+    private static string? FormatSamplingDict(Dictionary<string, JsonElement>? sampling)
+    {
+        if (sampling is null || sampling.Count == 0)
+        {
+            return null;
+        }
+
+        var parts = new List<string>();
+        foreach (var (key, value) in sampling)
+        {
+            if (value.ValueKind is JsonValueKind.Number or JsonValueKind.String or JsonValueKind.True or JsonValueKind.False)
+            {
+                parts.Add($"{key}={(value.ValueKind == JsonValueKind.String ? value.GetString() : value.GetRawText())}");
+            }
+        }
+
+        return parts.Count == 0 ? null : string.Join(' ', parts);
     }
 }
 
@@ -489,10 +709,85 @@ public sealed class AutoTunerClient : IDisposable
     public Task<AutoTunerStatus> GetStatusAsync(CancellationToken cancellationToken = default)
         => GetAsync<AutoTunerStatus>("/api/v1/status", cancellationToken);
 
+    /// <summary>Reads a model's AutoTuner v5.7.3+ settings, memory estimate, capabilities, and command preview.</summary>
+    public Task<AutoTunerSettingsSnapshot> GetSettingsAsync(
+        string? modelId = null,
+        string? runtimeId = null,
+        string? performanceTarget = null,
+        string? profileSlot = null,
+        CancellationToken cancellationToken = default)
+    {
+        var path = string.IsNullOrWhiteSpace(modelId)
+            ? "/api/v1/settings"
+            : $"/api/v1/models/{Uri.EscapeDataString(modelId.Trim())}/settings";
+        var query = new List<string>();
+        if (!string.IsNullOrWhiteSpace(runtimeId)) query.Add("runtime_id=" + Uri.EscapeDataString(runtimeId.Trim()));
+        if (!string.IsNullOrWhiteSpace(performanceTarget)) query.Add("performance_target=" + Uri.EscapeDataString(performanceTarget.Trim()));
+        if (!string.IsNullOrWhiteSpace(profileSlot)) query.Add("profile_slot=" + Uri.EscapeDataString(profileSlot.Trim()));
+        if (query.Count > 0)
+        {
+            path += "?" + string.Join('&', query);
+        }
+
+        return GetAsync<AutoTunerSettingsSnapshot>(path, cancellationToken);
+    }
+
+    /// <summary>Updates any subset of Expert/launch settings via AutoTuner v5.7.3+ PATCH settings endpoint.</summary>
+    public Task<AutoTunerSettingsSnapshot> UpdateSettingsAsync(
+        string? modelId,
+        IDictionary<string, object?> patch,
+        bool restart = false,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(patch);
+        var path = string.IsNullOrWhiteSpace(modelId)
+            ? "/api/v1/settings"
+            : $"/api/v1/models/{Uri.EscapeDataString(modelId.Trim())}/settings";
+        var payload = new Dictionary<string, object?>(patch, StringComparer.Ordinal);
+        if (restart)
+        {
+            payload["restart"] = true;
+            if (timeout is not null)
+            {
+                payload["timeout_s"] = Math.Ceiling(timeout.Value.TotalSeconds);
+            }
+        }
+
+        return SendJsonAsync<AutoTunerSettingsSnapshot>(HttpMethod.Patch, path, payload, cancellationToken);
+    }
+
+    /// <summary>Resets a model's active Custom slot back to Auto via AutoTuner v5.7.3+.</summary>
+    public Task<AutoTunerSettingsSnapshot> ResetSettingsAsync(
+        string? modelId = null,
+        bool restart = false,
+        string? performanceTarget = null,
+        string? profileSlot = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        var path = string.IsNullOrWhiteSpace(modelId)
+            ? "/api/v1/settings/reset"
+            : $"/api/v1/models/{Uri.EscapeDataString(modelId.Trim())}/settings/reset";
+        var payload = new Dictionary<string, object?>(StringComparer.Ordinal);
+        if (restart)
+        {
+            payload["restart"] = true;
+            if (timeout is not null)
+            {
+                payload["timeout_s"] = Math.Ceiling(timeout.Value.TotalSeconds);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(performanceTarget)) payload["performance_target"] = performanceTarget.Trim();
+        if (!string.IsNullOrWhiteSpace(profileSlot)) payload["profile_slot"] = profileSlot.Trim();
+        return PostAsync<AutoTunerSettingsSnapshot>(path, payload, cancellationToken);
+    }
+
     /// <summary>
-    /// Activates a model (optionally on a specific llama-server build) and waits until the
-    /// tuner reports it ready. Transient busy states are retried with backoff until
-    /// <paramref name="deadline"/>.
+    /// Activates a model (optionally on a specific llama-server build and with an optional
+    /// AutoTuner v5.7.3+ settings patch or forced restart) and waits until the tuner reports it
+    /// ready. Transient busy states are retried with backoff until <paramref name="deadline"/>.
     /// </summary>
     public async Task<AutoTunerStatus> SwitchAsync(
         string modelId,
@@ -500,7 +795,9 @@ public sealed class AutoTunerClient : IDisposable
         TimeSpan? timeout = null,
         TimeSpan? deadline = null,
         Action<string>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IDictionary<string, object?>? settings = null,
+        bool forceRestart = false)
     {
         if (string.IsNullOrWhiteSpace(modelId))
         {
@@ -518,6 +815,16 @@ public sealed class AutoTunerClient : IDisposable
         if (!string.IsNullOrWhiteSpace(runtimeId))
         {
             payload["runtime_id"] = runtimeId;
+        }
+
+        if (settings is not null && settings.Count > 0)
+        {
+            payload["settings"] = settings;
+        }
+
+        if (forceRestart)
+        {
+            payload["force_restart"] = true;
         }
 
         while (true)
@@ -613,10 +920,16 @@ public sealed class AutoTunerClient : IDisposable
         return await ReadDocumentAsync(response, endpoint, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<T> PostAsync<T>(string endpoint, Dictionary<string, object?> payload, CancellationToken cancellationToken)
+    private Task<T> PostAsync<T>(string endpoint, Dictionary<string, object?> payload, CancellationToken cancellationToken)
+        => SendJsonAsync<T>(HttpMethod.Post, endpoint, payload, cancellationToken);
+
+    private async Task<T> SendJsonAsync<T>(HttpMethod method, string endpoint, Dictionary<string, object?> payload, CancellationToken cancellationToken)
     {
-        using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-        using var response = await _http.PostAsync(BuildUri(endpoint), content, cancellationToken).ConfigureAwait(false);
+        using var request = new HttpRequestMessage(method, BuildUri(endpoint))
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+        };
+        using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         using var document = await ReadDocumentAsync(response, endpoint, cancellationToken).ConfigureAwait(false);
         return document.RootElement.Deserialize<T>(JsonOptions) ?? throw new AutoTunerApiException($"Empty response from {endpoint}.", 500, "empty_response");
     }
@@ -664,7 +977,7 @@ public sealed class AutoTunerClient : IDisposable
     }
 
     private Uri BuildUri(string endpoint)
-        => new(new Uri(Connection.BaseUrl.TrimEnd('/') + "/"), endpoint.TrimStart('/'));
+        => new(new Uri(AutoTunerDiscovery.NormalizeBaseUrl(Connection.BaseUrl) + "/"), endpoint.TrimStart('/'));
 
     public void Dispose()
     {

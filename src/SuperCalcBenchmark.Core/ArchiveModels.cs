@@ -283,6 +283,38 @@ public sealed class ArchiveServerMetadata
     [JsonPropertyName("reasoningPreserve")]
     public bool? ReasoningPreserve { get; set; }
 
+    [JsonPropertyName("reasoningBudgetMessage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningBudgetMessage { get; set; }
+
+    [JsonPropertyName("expertUsedCount")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ExpertUsedCount { get; set; }
+
+    [JsonPropertyName("indexerTopK")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? IndexerTopK { get; set; }
+
+    [JsonPropertyName("yarnAttnFactor")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? YarnAttnFactor { get; set; }
+
+    [JsonPropertyName("loadMode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LoadMode { get; set; }
+
+    [JsonPropertyName("nCpuMoe")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? NCpuMoe { get; set; }
+
+    [JsonPropertyName("moeCacheMib")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MoeCacheMib { get; set; }
+
+    [JsonPropertyName("moeCacheHostMib")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MoeCacheHostMib { get; set; }
+
     [JsonPropertyName("samplerSettings")]
     public string? SamplerSettings { get; set; }
 
@@ -306,6 +338,10 @@ public sealed class ArchiveServerMetadata
 
     [JsonPropertyName("autoTunerProfile")]
     public string? AutoTunerProfile { get; set; }
+
+    [JsonPropertyName("autoTunerPerformanceTarget")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AutoTunerPerformanceTarget { get; set; }
 
     [JsonPropertyName("campaignId")]
     public string? CampaignId { get; set; }
@@ -376,6 +412,14 @@ public sealed class ArchiveServerMetadata
         metadata.ReasoningBudget = runtime.ReasoningBudget;
         metadata.ReasoningFormat = runtime.ReasoningFormat;
         metadata.ReasoningPreserve = runtime.ReasoningPreserve;
+        metadata.ReasoningBudgetMessage = runtime.ReasoningBudgetMessage;
+        metadata.ExpertUsedCount = runtime.ExpertUsedCount;
+        metadata.IndexerTopK = runtime.IndexerTopK;
+        metadata.YarnAttnFactor = runtime.YarnAttnFactor;
+        metadata.LoadMode = runtime.LoadMode;
+        metadata.NCpuMoe = runtime.NCpuMoe;
+        metadata.MoeCacheMib = runtime.MoeCacheMib;
+        metadata.MoeCacheHostMib = runtime.MoeCacheHostMib;
         metadata.SamplerSettings = runtime.SamplerSettings;
         metadata.DraftModel = runtime.DraftModel;
         metadata.MmProj = runtime.MmProj;
@@ -384,6 +428,7 @@ public sealed class ArchiveServerMetadata
         metadata.AutoTunerModelId = runtime.AutoTunerModelId;
         metadata.AutoTunerRuntimeId = runtime.AutoTunerRuntimeId;
         metadata.AutoTunerProfile = runtime.AutoTunerProfile;
+        metadata.AutoTunerPerformanceTarget = runtime.AutoTunerPerformanceTarget;
         return metadata;
     }
 }

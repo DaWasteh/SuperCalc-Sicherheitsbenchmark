@@ -106,6 +106,38 @@ public sealed class ServerRuntimeInfo
     [JsonPropertyName("reasoningPreserve")]
     public bool? ReasoningPreserve { get; init; }
 
+    [JsonPropertyName("reasoningBudgetMessage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningBudgetMessage { get; init; }
+
+    [JsonPropertyName("expertUsedCount")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ExpertUsedCount { get; init; }
+
+    [JsonPropertyName("indexerTopK")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? IndexerTopK { get; init; }
+
+    [JsonPropertyName("yarnAttnFactor")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? YarnAttnFactor { get; init; }
+
+    [JsonPropertyName("loadMode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LoadMode { get; init; }
+
+    [JsonPropertyName("nCpuMoe")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? NCpuMoe { get; init; }
+
+    [JsonPropertyName("moeCacheMib")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MoeCacheMib { get; init; }
+
+    [JsonPropertyName("moeCacheHostMib")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MoeCacheHostMib { get; init; }
+
     [JsonPropertyName("chatTemplateKwargs")]
     public string? ChatTemplateKwargs { get; init; }
 
@@ -200,6 +232,9 @@ public sealed class ServerRuntimeInfo
         if (Threads.HasValue) parts.Add($"threads {Threads}");
         if (BatchSize.HasValue) parts.Add($"batch {BatchSize}/{UBatchSize?.ToString() ?? "?"}");
         if (!string.IsNullOrWhiteSpace(SpecType)) parts.Add("spec " + SpecType);
+        if (ExpertUsedCount is > 0) parts.Add($"experts {ExpertUsedCount}");
+        if (IndexerTopK is > 0) parts.Add($"qsa {IndexerTopK}");
+        if (YarnAttnFactor is > 0) parts.Add($"yarn {YarnAttnFactor.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}");
         return string.Join(" · ", parts);
     }
 }

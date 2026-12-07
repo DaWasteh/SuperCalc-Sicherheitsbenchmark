@@ -4,7 +4,7 @@ namespace SuperCalcBenchmark.Core;
 
 public sealed class BenchmarkRunner
 {
-    private const string ToolVersion = "0.8.2";
+    private const string ToolVersion = "0.8.3";
 
     private readonly GroundTruthStore _groundTruthStore;
     private readonly PromptBuilder _promptBuilder;
@@ -93,7 +93,7 @@ public sealed class BenchmarkRunner
             try
             {
                 progress?.Invoke("Detecting inference engine and backend...");
-                using var probe = new ServerRuntimeProbe(timeout: TimeSpan.FromSeconds(8));
+                using var probe = new ServerRuntimeProbe(timeout: TimeSpan.FromSeconds(8), apiKey: options.ServerApiKey);
                 runtime = await probe.ProbeAsync(options.ServerUrl, options.RuntimeOverride, options.PresetRuntime, inspectLocalProcess: true, cancellationToken).ConfigureAwait(false);
                 progress?.Invoke("Runtime: " + runtime.Summary());
             }

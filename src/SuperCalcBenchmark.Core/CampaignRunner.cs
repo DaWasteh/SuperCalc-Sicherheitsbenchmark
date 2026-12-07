@@ -22,6 +22,12 @@ public sealed class CampaignItem
     /// <summary>Manual quant label when the model name does not carry one.</summary>
     public string? QuantOverride { get; init; }
 
+    /// <summary>Optional AutoTuner v5.7.3+ Expert/launch setting overrides passed on <c>/api/v1/switch</c>.</summary>
+    public Dictionary<string, object?>? Settings { get; init; }
+
+    /// <summary>Force a clean llama-server restart even if the same model &amp; runtime are already active.</summary>
+    public bool ForceRestart { get; init; }
+
     public string Label => string.IsNullOrWhiteSpace(RuntimeLabel) && string.IsNullOrWhiteSpace(RuntimeId)
         ? (string.IsNullOrWhiteSpace(ModelName) ? ModelId : ModelName)
         : $"{(string.IsNullOrWhiteSpace(ModelName) ? ModelId : ModelName)} @ {RuntimeLabel ?? RuntimeId}";
@@ -242,7 +248,14 @@ public sealed class CampaignRunner
                 {
                     try
                     {
-                        var status = await tuner.SwitchAsync(item.ModelId, item.RuntimeId, plan.SwitchTimeout, progress: progress, cancellationToken: token).ConfigureAwait(false);
+                        var status = await tuner.SwitchAsync(
+                            item.ModelId,
+                            item.RuntimeId,
+                            plan.SwitchTimeout,
+                            progress: progress,
+                            cancellationToken: token,
+                            settings: item.Settings,
+                            forceRestart: item.ForceRestart).ConfigureAwait(false);
                         if (string.IsNullOrWhiteSpace(status.BackendUrl))
                         {
                             throw new AutoTunerApiException("AutoTuner did not return a backend_url for the loaded model.", 500, "invalid_backend");

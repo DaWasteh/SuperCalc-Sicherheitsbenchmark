@@ -54,9 +54,13 @@ public partial class MainWindow
     private async void ConnectAutoTunerButton_Click(object sender, RoutedEventArgs e)
     {
         EnsureCampaignUi();
-        var connection = AutoTunerDiscovery.Discover(
-            string.IsNullOrWhiteSpace(AutoTunerUrlTextBox.Text) ? null : AutoTunerUrlTextBox.Text.Trim(),
-            string.IsNullOrWhiteSpace(AutoTunerTokenBox.Password) ? null : AutoTunerTokenBox.Password.Trim());
+        var discovered = AutoTunerDiscovery.Discover();
+        var enteredUrl = string.IsNullOrWhiteSpace(AutoTunerUrlTextBox.Text) ? null : AutoTunerDiscovery.NormalizeBaseUrl(AutoTunerUrlTextBox.Text);
+        var enteredToken = string.IsNullOrWhiteSpace(AutoTunerTokenBox.Password) ? null : AutoTunerTokenBox.Password.Trim();
+        var manualUrl = enteredUrl is not null && discovered is not null && string.Equals(enteredUrl, discovered.BaseUrl, StringComparison.OrdinalIgnoreCase) && enteredToken is null
+            ? null
+            : enteredUrl;
+        var connection = AutoTunerDiscovery.Discover(manualUrl, enteredToken);
         if (connection is null)
         {
             AutoTunerStatusTextBlock.Text = "Keine AutoTuner-URL. Bitte URL eintragen oder die External control API im AutoTuner aktivieren.";
@@ -101,7 +105,8 @@ public partial class MainWindow
 
             _autoTunerConnection = connection;
             var runtimeNote = runtimes.Count == 0 ? " Keine Build-Liste (AutoTuner < 5.3.9?): Kampagne nutzt den im AutoTuner gewählten Build." : $" {runtimes.Count} Build(s).";
-            AutoTunerStatusTextBlock.Text = $"Verbunden: AutoTuner {health.Version} ({connection.Source}), {models.Count} Modell(e).{runtimeNote}{(status is null ? string.Empty : $" Status: {status.Status}{(status.ActiveModel is null ? string.Empty : ", aktiv " + status.ActiveModel)}.")}";
+            var memoryNote = status?.Memory?.FormatSummary() is { Length: > 0 } mem ? $" ({mem})" : string.Empty;
+            AutoTunerStatusTextBlock.Text = $"Verbunden: AutoTuner {health.Version} ({connection.Source}), {models.Count} Modell(e).{runtimeNote}{(status is null ? string.Empty : $" Status: {status.Status}{(status.ActiveModel is null ? string.Empty : ", aktiv " + status.ActiveModel)}{memoryNote}.")}";
             AppendLog($"AutoTuner {health.Version} verbunden ({connection.BaseUrl}, Quelle {connection.Source}): {models.Count} Modelle, {runtimes.Count} Builds.");
             StartCampaignButton.IsEnabled = _campaignModels.Count > 0 && _campaignRunner is null;
             UpdateCampaignPlanText();
@@ -422,7 +427,30 @@ public partial class MainWindow
             ContextWindow = model.ContextWindow;
             DefaultRuntimeId = model.DefaultRuntimeId ?? string.Empty;
             Runnable = model.Runnable;
-            Note = model.Runnable ? (model.Reasoning ? "reasoning" : string.Empty) : model.UnavailableReason;
+            if (!model.Runnable)
+            {
+                Note = model.UnavailableReason;
+            }
+            else
+            {
+                var notes = new List<string>();
+                if (model.IsMoe && model.ExpertUsedCountDefault is > 0 && model.ExpertCount is > 0)
+                {
+                    notes.Add($"MoE {model.ExpertUsedCountDefault}/{model.ExpertCount}");
+                }
+
+                if (model.IndexerTopKDefault is > 0)
+                {
+                    notes.Add($"QSA {model.IndexerTopKDefault}");
+                }
+
+                if (model.Reasoning)
+                {
+                    notes.Add("reasoning");
+                }
+
+                Note = string.Join(" · ", notes);
+            }
         }
 
         public string Id { get; }
@@ -430,6 +458,7 @@ public partial class MainWindow
         public string Quant { get; }
         public string ParamsDisplay { get; }
         public int ContextWindow { get; }
+        public string ContextDisplay => ServerRuntimeInfo.FormatContextSize(ContextWindow);
         public string DefaultRuntimeId { get; }
         public bool Runnable { get; }
         public string Note { get; }
