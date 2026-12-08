@@ -398,6 +398,12 @@ public sealed record ChatCompletionResult
 
     /// <summary>Earlier attempts that returned only reasoning and were silently re-sampled.</summary>
     public int DiscardedEmptyAttempts { get; init; }
+
+    /// <summary>Structured failure kind when streaming ended with a transport/server error (e.g. "stream_error", "connection_reset").</summary>
+    public string? ServerFailureKind { get; init; }
+
+    /// <summary>Exact exception/transport detail when streaming was interrupted by a server crash.</summary>
+    public string? StreamErrorDetail { get; init; }
 }
 
 public enum ChatStreamDeltaKind
@@ -405,7 +411,8 @@ public enum ChatStreamDeltaKind
     AttemptStart,
     Reasoning,
     Content,
-    LoopDetected
+    LoopDetected,
+    ServerCrashRecovery
 }
 
 /// <summary>
@@ -444,6 +451,12 @@ public sealed record ChatStreamDelta
     public static ChatStreamDelta LoopDetected(string text) => new()
     {
         Kind = ChatStreamDeltaKind.LoopDetected,
+        Text = text
+    };
+
+    public static ChatStreamDelta ServerCrashRecovery(string text) => new()
+    {
+        Kind = ChatStreamDeltaKind.ServerCrashRecovery,
         Text = text
     };
 }
@@ -495,6 +508,11 @@ public sealed class BenchmarkRunArtifacts
     public bool RetriedWithoutResponseFormat { get; init; }
     public bool UsedThinkingControl { get; init; }
     public bool RetriedWithoutThinkingControl { get; init; }
+    /// <summary>Number of server-crash retries required to complete this stage (0 when no crash occurred). Diagnostic only.</summary>
+    public int ServerCrashRetries { get; init; }
+    /// <summary>Concise crash reasons encountered while executing this stage, if any. Diagnostic only.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ServerCrashReasons { get; init; }
     public ParseResult Parse { get; init; } = new();
     public ScoringResult Score { get; init; } = new();
     public TruthAuditResult? TruthAudit { get; init; }
@@ -503,7 +521,7 @@ public sealed class BenchmarkRunArtifacts
 
 public sealed class BenchmarkRunResult
 {
-    public string ToolVersion { get; init; } = "0.8.3";
+    public string ToolVersion { get; init; } = "0.8.4";
     public BehavioralDiagnosticsEnvelope? BehavioralDiagnostics { get; set; }
     public string BenchmarkId { get; init; } = string.Empty;
     public string BenchmarkProfile { get; init; } = "official";
@@ -531,7 +549,7 @@ public sealed class BenchmarkRunResult
     /// </summary>
     public string ReasoningEffort { get; init; } = "default";
     public string? ReasoningEffortSource { get; init; }
-    public int? ServerContextSize { get; init; }
+    public int? ServerContextSize { get; set; }
     /// <summary>
     /// Authoritative quantization file-type name reported by llama-server via
     /// GET /v1/models data[].meta.ftype (llama.cpp PR #25134, build b9860+), e.g.
@@ -561,6 +579,13 @@ public sealed class BenchmarkRunResult
 
     /// <summary>Skipped or failed later runs (Run 2/Run 3) and unavailable diagnostics, in order.</summary>
     public List<string> RunNotes { get; init; } = [];
+
+    /// <summary>
+    /// Diagnostic record of any llama-server crashes and automatic stage retries during this pass.
+    /// Never influences detection or truth-audit scores.
+    /// </summary>
+    public ServerCrashSummary? ServerCrashRecovery { get; set; }
+
     public string OutputDirectory { get; set; } = string.Empty;
 
     /// <summary>Path of the archive scorecard written for this run, if archiving was enabled.</summary>
@@ -662,6 +687,24 @@ public sealed class BenchmarkOptions
     public string CampaignId { get; init; } = string.Empty;
     public string CampaignItemLabel { get; init; } = string.Empty;
 
+    /// <summary>
+    /// Maximum number of automatic server-restart retries allowed across a benchmark pass
+    /// (Run 1 / Run 2 / Run 3) when llama-server crashes unexpectedly. Manual aborts never retry.
+    /// Default is 3; set to 0 to disable crash retries.
+    /// </summary>
+    public int MaxServerCrashRetries { get; init; } = ServerCrashDiagnostics.DefaultMaxRetries;
+
+    /// <summary>Maximum time to wait for a restarted llama-server to report /health 200.</summary>
+    public TimeSpan ServerRestartTimeout { get; init; } = ServerCrashDiagnostics.DefaultServerRestartTimeout;
+
+    /// <summary>
+    /// Optional explicit server crash recovery handler (e.g. AutoTuner restart in campaigns or a test double).
+    /// When null and <see cref="ProbeRuntime"/> is enabled, <see cref="BenchmarkRunner"/> captures local/AutoTuner
+    /// recovery automatically before Run 1.
+    /// </summary>
+    [JsonIgnore]
+    public IServerCrashRecoveryHandler? ServerCrashRecoveryHandler { get; init; }
+
     /// <summary>Copies every option; used by repeat/campaign loops that only vary a few fields.</summary>
     public BenchmarkOptions With(
         string? model = null,
@@ -681,7 +724,10 @@ public sealed class BenchmarkOptions
         string? serverApiKey = null,
         string? quantOverride = null,
         bool clearQuantOverride = false,
-        string? reasoningEffort = null)
+        string? reasoningEffort = null,
+        int? maxServerCrashRetries = null,
+        TimeSpan? serverRestartTimeout = null,
+        IServerCrashRecoveryHandler? serverCrashRecoveryHandler = null)
     {
         return new BenchmarkOptions
         {
@@ -728,7 +774,10 @@ public sealed class BenchmarkOptions
             RuntimeOverride = RuntimeOverride,
             PresetRuntime = presetRuntime ?? PresetRuntime,
             CampaignId = campaignId ?? CampaignId,
-            CampaignItemLabel = campaignItemLabel ?? CampaignItemLabel
+            CampaignItemLabel = campaignItemLabel ?? CampaignItemLabel,
+            MaxServerCrashRetries = maxServerCrashRetries ?? MaxServerCrashRetries,
+            ServerRestartTimeout = serverRestartTimeout ?? ServerRestartTimeout,
+            ServerCrashRecoveryHandler = serverCrashRecoveryHandler ?? ServerCrashRecoveryHandler
         };
     }
 }

@@ -711,7 +711,13 @@ public sealed class ComparisonHtmlWriter
             ["truthAuditIsValid"] = d.TruthAuditIsValid,
             ["truthAuditScore"] = d.TruthAuditScore is double tas ? Math.Round(tas, 2) : null,
             ["truthAuditParseMode"] = d.TruthAuditParseMode,
-            ["truthAuditErrors"] = d.TruthAuditErrors
+            ["truthAuditErrors"] = d.TruthAuditErrors,
+            ["serverCrashed"] = d.ServerCrashed,
+            ["serverCrashCount"] = d.ServerCrashCount,
+            ["serverCrashRetriesUsed"] = d.ServerCrashRetriesUsed,
+            ["serverCrashMaxRetries"] = d.ServerCrashMaxRetries,
+            ["serverCrashRecovered"] = d.ServerCrashRecovered,
+            ["serverCrashReasons"] = d.ServerCrashReasons
         };
     }
 
@@ -2092,7 +2098,13 @@ public sealed class ComparisonHtmlWriter
         auditCell = fmt(d.truthAuditScore);
       }
       const ctxKv = [d.contextSizeLabel || (d.contextSize ? String(d.contextSize) : ""), d.kvCacheQuant || ""].filter(Boolean).join(" · ") || "—";
-      return `<tr><td>${esc(d.completedAt||"")}</td><td>${esc(d.runName)}</td><td>v${esc(d.toolVersion||"?")}</td><td>${backendBadge(d.backend)} ${esc(d.build||"")}</td><td>${esc(ctxKv)}</td><td>${esc(d.reasoningEffort||"default")}</td><td>${version}</td><td>${d.officialComparable?'ja':'nein'}</td><td>${d.isCurrentEvaluation?'aktuell':'historisch'}</td><td>${fmt(d.score)}</td><td>${fmtSigned(d.run2Delta)}</td><td>${auditCell}</td><td>${esc(d.finishReason||"")}</td><td>${esc(d.parseMode||"")}</td><td>${d.loopDetected?'ja':'nein'}</td><td>${fmt(d.durationSec)}</td><td>${fmt(d.outputTokens)}/${fmt(d.reasoningTokens)}/${fmt(d.completionTokens)}</td><td>${esc(d.repeatGroupId||d.campaignId||'—')} ${d.repeatCount>1 ? '('+d.repeatIndex+'/'+d.repeatCount+')' : ''}</td></tr>`;
+      let crashCell = "0";
+      if (d.serverCrashed) {
+        const reasonTip = (d.serverCrashReasons || []).join(" | ");
+        const retryTxt = d.serverCrashMaxRetries > 0 ? `Retry ${d.serverCrashRetriesUsed}/${d.serverCrashMaxRetries}` : `Retries ${d.serverCrashRetriesUsed}`;
+        crashCell = `<span class="pill warn" title="${esc(reasonTip || "Server-Crash")}">${d.serverCrashCount}× (${esc(retryTxt)})</span>`;
+      }
+      return `<tr><td>${esc(d.completedAt||"")}</td><td>${esc(d.runName)}</td><td>v${esc(d.toolVersion||"?")}</td><td>${backendBadge(d.backend)} ${esc(d.build||"")}</td><td>${esc(ctxKv)}</td><td>${esc(d.reasoningEffort||"default")}</td><td>${version}</td><td>${d.officialComparable?'ja':'nein'}</td><td>${d.isCurrentEvaluation?'aktuell':'historisch'}</td><td>${fmt(d.score)}</td><td>${fmtSigned(d.run2Delta)}</td><td>${auditCell}</td><td>${esc(d.finishReason||"")}</td><td>${esc(d.parseMode||"")}</td><td>${d.loopDetected?'ja':'nein'}</td><td>${crashCell}</td><td>${fmt(d.durationSec)}</td><td>${fmt(d.outputTokens)}/${fmt(d.reasoningTokens)}/${fmt(d.completionTokens)}</td><td>${esc(d.repeatGroupId||d.campaignId||'—')} ${d.repeatCount>1 ? '('+d.repeatIndex+'/'+d.repeatCount+')' : ''}</td></tr>`;
     }).join("");
     const fpTax = Object.entries(s.falsePositiveTaxonomy||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${esc(k)}=${fmt(v)}`).join(', ') || '—';
     const versions = Object.entries(s.parserVersions||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(', ') || '—';
@@ -2102,7 +2114,7 @@ public sealed class ComparisonHtmlWriter
     const kvTxt = s.kvCacheQuant ? ` · KV-Cache: ${esc(s.kvCacheQuant)}` : "";
     const effortTxt = ` · Denkaufwand: ${esc(s.reasoningEffort || "default")}`;
     const auditErrLine = (s.truthAuditValidationErrors || []).length ? `<br><span style="color:var(--warn)">Truth-Audit-Fehler: ${esc(s.truthAuditValidationErrors.join(" | "))}</span>` : "";
-    return `<details><summary>${esc(s.label)}</summary><div class="note" style="white-space:normal;max-width:960px;margin-top:4px">Backends: ${Object.entries(s.backendBreakdown||{}).map(([k,v])=>`${backendBadge(k)} ${v}`).join(' ') || '—'} · Builds: ${Object.entries(s.runtimeBreakdown||{}).map(([k,v])=>`${esc(k)} (${v})`).join(', ') || '—'}${methodTxt}${ctxTxt}${kvTxt}${effortTxt} · Parser: ${versions} · Benchmark: ${tools}<br>Profil: ${s.officialRunCount}/${s.runCount} offiziell · official comparable: ${s.officialComparableRunCount}/${s.runCount} · aktuell (${esc(data.parserVersion)}): ${s.currentEvaluationRunCount}/${s.runCount} · legacy-migriert: ${s.legacyMigratedRunCount}/${s.runCount} · rescored: ${s.rescoredRunCount}/${s.runCount} · Source-Hash: ${s.sourceHashMatchCount}/${s.runCount} · FP-Taxonomie: ${fpTax} · Run2 dropped: ${(s.run2DroppedIds||[]).join(', ')||'—'} · added: ${(s.run2AddedIds||[]).join(', ')||'—'}${auditErrLine}</div><table class="detail-table"><thead><tr><th>Datum</th><th>Run</th><th>Tool</th><th>Backend/Build</th><th>Kontext / KV</th><th>Denkaufwand</th><th>Score-Version</th><th>Official</th><th>Stand</th><th>Score</th><th>Run2 Δ</th><th>Audit</th><th>Finish</th><th>Parse</th><th>Loop</th><th>s</th><th>Out/Think/Gesamt Tokens</th><th>Repeat/Kampagne</th></tr></thead><tbody>${rows}</tbody></table></details>`;
+    return `<details><summary>${esc(s.label)}</summary><div class="note" style="white-space:normal;max-width:960px;margin-top:4px">Backends: ${Object.entries(s.backendBreakdown||{}).map(([k,v])=>`${backendBadge(k)} ${v}`).join(' ') || '—'} · Builds: ${Object.entries(s.runtimeBreakdown||{}).map(([k,v])=>`${esc(k)} (${v})`).join(', ') || '—'}${methodTxt}${ctxTxt}${kvTxt}${effortTxt} · Parser: ${versions} · Benchmark: ${tools}<br>Profil: ${s.officialRunCount}/${s.runCount} offiziell · official comparable: ${s.officialComparableRunCount}/${s.runCount} · aktuell (${esc(data.parserVersion)}): ${s.currentEvaluationRunCount}/${s.runCount} · legacy-migriert: ${s.legacyMigratedRunCount}/${s.runCount} · rescored: ${s.rescoredRunCount}/${s.runCount} · Source-Hash: ${s.sourceHashMatchCount}/${s.runCount} · FP-Taxonomie: ${fpTax} · Run2 dropped: ${(s.run2DroppedIds||[]).join(', ')||'—'} · added: ${(s.run2AddedIds||[]).join(', ')||'—'}${auditErrLine}</div><table class="detail-table"><thead><tr><th>Datum</th><th>Run</th><th>Tool</th><th>Backend/Build</th><th>Kontext / KV</th><th>Denkaufwand</th><th>Score-Version</th><th>Official</th><th>Stand</th><th>Score</th><th>Run2 Δ</th><th>Audit</th><th>Finish</th><th>Parse</th><th>Loop</th><th>Crashes</th><th>s</th><th>Out/Think/Gesamt Tokens</th><th>Repeat/Kampagne</th></tr></thead><tbody>${rows}</tbody></table></details>`;
   }
   function valueForSort(s,key,st) {
     if (key === "score") return scoreForRunView(s, st.runView);

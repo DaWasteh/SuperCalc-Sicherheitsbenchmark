@@ -173,6 +173,7 @@ public sealed class ReportWriter
         Run3 = source.Run3 is null ? null : StripInlineRaw(source.Run3, "run3"),
         Comparison = source.Comparison,
         RunNotes = source.RunNotes,
+        ServerCrashRecovery = source.ServerCrashRecovery,
         OutputDirectory = source.OutputDirectory,
         ArchivedRecordPath = source.ArchivedRecordPath
     };
@@ -208,6 +209,8 @@ public sealed class ReportWriter
         RetriedWithoutResponseFormat = a.RetriedWithoutResponseFormat,
         UsedThinkingControl = a.UsedThinkingControl,
         RetriedWithoutThinkingControl = a.RetriedWithoutThinkingControl,
+        ServerCrashRetries = a.ServerCrashRetries,
+        ServerCrashReasons = a.ServerCrashReasons,
         Parse = a.Parse,
         Score = a.Score,
         TruthAudit = a.TruthAudit,
@@ -308,6 +311,11 @@ public sealed class ReportWriter
             builder.AppendLine();
         }
 
+        if (result.ServerCrashRecovery is not null)
+        {
+            AppendServerCrashRecovery(builder, result.ServerCrashRecovery);
+        }
+
 
         AppendScoreSummary(builder, result.Run1.Score, result.Run1);
         AppendCompletionDiagnostics(builder, result.Run1);
@@ -358,6 +366,34 @@ public sealed class ReportWriter
         }
 
         return builder.ToString();
+    }
+
+    private static void AppendServerCrashRecovery(StringBuilder builder, ServerCrashSummary summary)
+    {
+        builder.AppendLine("## Server Crash Recovery (non-scoring)");
+        builder.AppendLine();
+        builder.AppendLine($"- Server crashed: **{summary.Crashed}**");
+        builder.AppendLine($"- Crash events: `{summary.CrashCount}`");
+        builder.AppendLine($"- Retries used: `{summary.RetriesUsed}/{summary.MaxRetries}`");
+        if (summary.Crashed)
+        {
+            builder.AppendLine($"- Recovered: **{summary.Recovered}**");
+        }
+
+        if (summary.Events.Count > 0)
+        {
+            builder.AppendLine();
+            builder.AppendLine("| Stage | Retry | Failure | Reason | Recovery | Result | Recovery time |");
+            builder.AppendLine("| ----- | ----: | ------- | ------ | -------- | ------ | ------------: |");
+            foreach (var ev in summary.Events)
+            {
+                var retryLabel = ev.RetryNumber > 0 ? $"{ev.RetryNumber}/{summary.MaxRetries}" : "-";
+                var outcome = ev.RecoverySucceeded ? "recovered" : "failed";
+                builder.AppendLine($"| {EscapePipe(ev.Stage)} | {retryLabel} | `{EscapePipe(ev.FailureKind)}` | {EscapePipe(ev.Reason)} | `{EscapePipe(ev.RecoveryAction)}` | {outcome} | {FormatDuration(ev.RecoveryDurationMs)} |");
+            }
+        }
+
+        builder.AppendLine();
     }
 
     private static void AppendScoreSummary(StringBuilder builder, ScoringResult score, BenchmarkRunArtifacts? artifacts = null)
@@ -430,6 +466,10 @@ public sealed class ReportWriter
         builder.AppendLine($"| Retried without response_format | {artifacts.RetriedWithoutResponseFormat} |");
         builder.AppendLine($"| Sent Qwen thinking disable hint | {artifacts.UsedThinkingControl} |");
         builder.AppendLine($"| Retried without thinking hint | {artifacts.RetriedWithoutThinkingControl} |");
+        if (artifacts.ServerCrashRetries > 0)
+        {
+            builder.AppendLine($"| Server crash retries (non-scoring) | {artifacts.ServerCrashRetries} |");
+        }
         builder.AppendLine($"| Parse mode | `{EscapePipe(string.IsNullOrWhiteSpace(artifacts.Parse.ParseMode) ? "unknown" : artifacts.Parse.ParseMode)}` |");
         builder.AppendLine($"| Parsed JSON | {artifacts.Parse.ParsedJson} |");
         builder.AppendLine($"| Used text fallback | {artifacts.Parse.UsedTextFallback} |");

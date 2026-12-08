@@ -222,7 +222,7 @@ public partial class MainWindow
         ResetResultUi(clearLog: true);
         App.Diagnostics?.SetActiveContext($"campaign running: {items.Count} item(s) x {repeats}");
         AppendLog($"Kampagne gestartet: {items.Count} Modell/Build-Einträge × {repeats} Run(s) über AutoTuner {_autoTunerConnection.BaseUrl}.");
-        AppendLog($"Request-Settings: max_tokens={baseOptions.MaxTokens}, response_format={!baseOptions.SkipResponseFormat}, disable_thinking={baseOptions.DisableThinking}, truth_audit={baseOptions.WithTruthAudit}, timeout={baseOptions.Timeout.TotalSeconds:0}s. Modell-Tuning (Kontext, Sampler, GPU) kommt aus dem AutoTuner.");
+        AppendLog($"Request-Settings: max_tokens={baseOptions.MaxTokens}, response_format={!baseOptions.SkipResponseFormat}, disable_thinking={baseOptions.DisableThinking}, truth_audit={baseOptions.WithTruthAudit}, crash_retries={baseOptions.MaxServerCrashRetries}, timeout={baseOptions.Timeout.TotalSeconds:0}s. Modell-Tuning (Kontext, Sampler, GPU) kommt aus dem AutoTuner.");
         StatusTextBlock.Text = "Kampagne läuft: AutoTuner lädt das erste Modell...";
 
         try

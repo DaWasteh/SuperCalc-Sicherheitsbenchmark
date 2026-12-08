@@ -127,6 +127,15 @@ internal static class Program
         var runner = new BenchmarkRunner();
         var result = runner.ScoreFixture(options, response, args.Get("--run-name", "Fixture"));
         PrintScore(result.Run1.Score);
+        if (result.ServerCrashRecovery is { Crashed: true } crash)
+        {
+            Console.WriteLine($"Server crash recovery (non-scoring): {crash.CrashCount} crash(es), {crash.RetriesUsed}/{crash.MaxRetries} retries used, recovered={crash.Recovered}");
+            foreach (var ev in crash.Events)
+            {
+                Console.WriteLine($"  - [{ev.Stage}] retry={ev.RetryNumber} {ev.FailureKind}: {ev.Reason} -> {ev.RecoveryAction} ({(ev.RecoverySucceeded ? "ok" : "failed")})");
+            }
+        }
+
         Console.WriteLine($"Report: {Path.Combine(result.OutputDirectory, "report.md")}");
         return 0;
     }
@@ -143,9 +152,28 @@ internal static class Program
 
         var runner = new BenchmarkRunner();
         var repeats = Math.Max(1, options.Repeats);
+        IServerCrashRecoveryHandler? sharedRecovery = null;
+        if (options.MaxServerCrashRetries > 0 && options.ProbeRuntime && options.ServerCrashRecoveryHandler is null)
+        {
+            try
+            {
+                sharedRecovery = await AutoSingleRunServerCrashRecoveryHandler.CaptureAsync(
+                    options.ServerUrl,
+                    options.ServerApiKey,
+                    runtime: null,
+                    options.ServerRestartTimeout,
+                    cts.Token);
+            }
+            catch
+            {
+                // Best effort; BenchmarkRunner also captures if needed.
+            }
+        }
+
         if (repeats == 1)
         {
-            var singleOptions = CloneOptions(options, seed: options.SeedStart ?? options.Seed, repeatGroupId: options.RepeatGroupId, repeatIndex: 1, repeatCount: 1, withTruthAudit: options.WithTruthAudit);
+            var singleOptions = CloneOptions(options, seed: options.SeedStart ?? options.Seed, repeatGroupId: options.RepeatGroupId, repeatIndex: 1, repeatCount: 1, withTruthAudit: options.WithTruthAudit)
+                .With(serverCrashRecoveryHandler: sharedRecovery);
             var result = await runner.RunAsync(singleOptions, message => Console.Error.WriteLine($"[{DateTime.Now:HH:mm:ss}] {message}"), cts.Token);
             PrintCompletedRun(result);
             return 0;
@@ -160,7 +188,7 @@ internal static class Program
         var archiveAfterRepeats = string.Equals(auditMode, "only-best-repeat", StringComparison.OrdinalIgnoreCase)
                                   && !string.IsNullOrWhiteSpace(options.ArchiveDirectory);
 
-        Console.Error.WriteLine($"Running {repeats} repeat(s), group {repeatGroupId}, seeds {seedStart}..{seedStart + repeats - 1}, truth-audit={auditMode}.");
+        Console.Error.WriteLine($"Running {repeats} repeat(s), group {repeatGroupId}, seeds {seedStart}..{seedStart + repeats - 1}, truth-audit={auditMode}, crash-retries={options.MaxServerCrashRetries}.");
         for (var i = 0; i < repeats; i++)
         {
             var repeatIndex = i + 1;
@@ -175,7 +203,8 @@ internal static class Program
                 repeatCount: repeats,
                 withTruthAudit: string.Equals(auditMode, "always", StringComparison.OrdinalIgnoreCase),
                 outputDirectory: repeatOut,
-                archiveDirectory: archiveAfterRepeats ? string.Empty : options.ArchiveDirectory);
+                archiveDirectory: archiveAfterRepeats ? string.Empty : options.ArchiveDirectory)
+                .With(serverCrashRecoveryHandler: sharedRecovery);
 
             Console.Error.WriteLine($"=== Repeat {repeatIndex}/{repeats} (seed {repeatOptions.Seed}) ===");
             var result = await runner.RunAsync(repeatOptions, message => Console.Error.WriteLine($"[{DateTime.Now:HH:mm:ss}] {message}"), cts.Token);
@@ -693,7 +722,7 @@ internal static class Program
         Console.WriteLine($"Campaign {summary.CampaignId}: stop={summary.StopMode}");
         foreach (var item in summary.Items)
         {
-            Console.WriteLine($"  {item.State,-9} {item.Label}  repeats {item.RepeatsCompleted}/{item.RepeatsPlanned}  backend={item.Backend ?? "?"} build={item.Build ?? "?"}  best={(item.BestScore.HasValue ? item.BestScore.Value.ToString("0.##") : "-")} mean={(item.MeanScore.HasValue ? item.MeanScore.Value.ToString("0.##") : "-")}  {item.Message}");
+            Console.WriteLine($"  {item.State,-9} {item.Label}  repeats {item.RepeatsCompleted}/{item.RepeatsPlanned}  backend={item.Backend ?? "?"} build={item.Build ?? "?"}  best={(item.BestScore.HasValue ? item.BestScore.Value.ToString("0.##") : "-")} mean={(item.MeanScore.HasValue ? item.MeanScore.Value.ToString("0.##") : "-")}{(item.ServerCrashCount > 0 ? $"  crashes={item.ServerCrashCount} retries={item.ServerCrashRetriesUsed}" : string.Empty)}  {item.Message}");
         }
 
         return summary.Items.Any(i => i.State == "Failed") ? 1 : 0;
@@ -1097,6 +1126,15 @@ internal static class Program
             }
         }
 
+        if (result.ServerCrashRecovery is { Crashed: true } crash)
+        {
+            Console.WriteLine($"Server crash recovery (non-scoring): {crash.CrashCount} crash(es), {crash.RetriesUsed}/{crash.MaxRetries} retries used, recovered={crash.Recovered}");
+            foreach (var ev in crash.Events)
+            {
+                Console.WriteLine($"  - [{ev.Stage}] retry={ev.RetryNumber} {ev.FailureKind}: {ev.Reason} -> {ev.RecoveryAction} ({(ev.RecoverySucceeded ? "ok" : "failed")})");
+            }
+        }
+
         Console.WriteLine($"Report: {Path.Combine(result.OutputDirectory, "report.md")}");
         if (!string.IsNullOrWhiteSpace(result.ArchivedRecordPath))
         {
@@ -1225,7 +1263,9 @@ internal static class Program
                     RuntimeLabel = args.GetNullable("--runtime-label")
                 }
                 : null,
-            CampaignId = args.Get("--campaign-id", string.Empty)
+            CampaignId = args.Get("--campaign-id", string.Empty),
+            MaxServerCrashRetries = Math.Max(0, args.GetInt("--server-crash-retries", ServerCrashDiagnostics.DefaultMaxRetries)),
+            ServerRestartTimeout = TimeSpan.FromSeconds(Math.Max(15, args.GetInt("--server-restart-timeout-seconds", (int)ServerCrashDiagnostics.DefaultServerRestartTimeout.TotalSeconds)))
         };
     }
 
@@ -1453,6 +1493,8 @@ internal static class Program
         Console.WriteLine("  --truth-audit-prompt-version <id>  Provenance id for custom audit prompt/schema assets; custom assets default to unknown");
         Console.WriteLine("  --no-loop-abort            Disable streaming repetition guard (not recommended)");
         Console.WriteLine("  --no-reasoning-loop-abort  Disable conservative infinite-thinking-loop safety brake");
+        Console.WriteLine($"  --server-crash-retries <n> Automatic server-restart retries per pass on llama-server crash (resumes crashed stage; 0=off). Default: {ServerCrashDiagnostics.DefaultMaxRetries}");
+        Console.WriteLine($"  --server-restart-timeout-seconds <n>  Wait for restarted llama-server /health 200. Default: {(int)ServerCrashDiagnostics.DefaultServerRestartTimeout.TotalSeconds}");
         Console.WriteLine("  --allow-hash-mismatch      Development escape hatch; do not use for official scoring");
         Console.WriteLine("  --api-key <token>          Bearer token for llama-server --api-key (AutoTuner-managed servers)");
         Console.WriteLine("  --backend <vulkan|hip|cuda|sycl|metal|opencl|cpu>  Manual backend label (outranks auto-detection)");

@@ -145,6 +145,14 @@ public sealed class ArchiveRecord
     public ArchiveLegacyMigration? LegacyMigration { get; set; }
 
     /// <summary>
+    /// Diagnostic telemetry recording whether llama-server crashed during this run, why,
+    /// and how many stage retries were used. Purely informational; never affects scoring.
+    /// </summary>
+    [JsonPropertyName("serverCrashRecovery")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ServerCrashSummary? ServerCrashRecovery { get; set; }
+
+    /// <summary>
     /// The run used as the headline result in comparisons. Prefers Run 2 (self-validation) when
     /// it produced a usable result; otherwise falls back to Run 1 (blind analysis). Runs flagged
     /// <see cref="ArchiveRunScore.IsDegenerate"/> (manually aborted, looped, or with no final
@@ -682,6 +690,15 @@ public sealed class ArchiveRunScore
     [JsonPropertyName("retriedWithoutThinkingControl")]
     public bool RetriedWithoutThinkingControl { get; set; }
 
+    /// <summary>Diagnostic count of server-crash retries required to finish this stage. Never affects score or comparability.</summary>
+    [JsonPropertyName("serverCrashRetries")]
+    public int ServerCrashRetries { get; set; }
+
+    /// <summary>Diagnostic crash reasons encountered on this stage, if any. Omitted when no crash occurred.</summary>
+    [JsonPropertyName("serverCrashReasons")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ServerCrashReasons { get; set; }
+
     [JsonPropertyName("parseMode")]
     public string ParseMode { get; set; } = string.Empty;
 
@@ -809,6 +826,8 @@ public sealed class ArchiveRunScore
         run.RetriedWithoutResponseFormat = artifacts.RetriedWithoutResponseFormat;
         run.UsedThinkingControl = artifacts.UsedThinkingControl;
         run.RetriedWithoutThinkingControl = artifacts.RetriedWithoutThinkingControl;
+        run.ServerCrashRetries = artifacts.ServerCrashRetries;
+        run.ServerCrashReasons = artifacts.ServerCrashReasons is { Count: > 0 } ? artifacts.ServerCrashReasons.ToList() : null;
         run.ParseMode = string.IsNullOrWhiteSpace(artifacts.Parse.ParseMode) ? DeriveParseMode(artifacts.Parse) : artifacts.Parse.ParseMode;
         run.ParseWarning = artifacts.Parse.Warning;
         run.ParseRepairs = artifacts.Parse.Repairs.Count == 0 ? null : artifacts.Parse.Repairs.ToList();

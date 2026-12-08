@@ -818,6 +818,28 @@ public partial class MainWindow : Window
 
         try
         {
+            IServerCrashRecoveryHandler? sharedRecovery = null;
+            if (options.MaxServerCrashRetries > 0 && options.ProbeRuntime)
+            {
+                try
+                {
+                    sharedRecovery = await AutoSingleRunServerCrashRecoveryHandler.CaptureAsync(
+                        options.ServerUrl,
+                        options.ServerApiKey,
+                        runtime: null,
+                        options.ServerRestartTimeout,
+                        _benchmarkCancellation.Token);
+                }
+                catch
+                {
+                    // Best effort; BenchmarkRunner also captures if needed.
+                }
+            }
+
+            var runOptions = sharedRecovery is null
+                ? options
+                : options.With(serverCrashRecoveryHandler: sharedRecovery);
+
             for (var pass = 1; pass <= totalPasses; pass++)
             {
                 _benchmarkCancellation.Token.ThrowIfCancellationRequested();
@@ -840,7 +862,7 @@ public partial class MainWindow : Window
                 if (pass == 1)
                 {
                     AppendLog($"Repository: {_repositoryRoot}");
-                    AppendLog($"Request-Settings: max_tokens={options.MaxTokens}, response_format={!options.SkipResponseFormat}, disable_thinking={options.DisableThinking}, truth_audit={options.WithTruthAudit}, loop_abort={options.AbortOnLoop}, timeout={options.Timeout.TotalSeconds:0}s");
+                    AppendLog($"Request-Settings: max_tokens={options.MaxTokens}, response_format={!options.SkipResponseFormat}, disable_thinking={options.DisableThinking}, truth_audit={options.WithTruthAudit}, loop_abort={options.AbortOnLoop}, crash_retries={options.MaxServerCrashRetries}, timeout={options.Timeout.TotalSeconds:0}s");
                     if (totalPasses > 1)
                     {
                         AppendLog($"Geplante Durchläufe: {totalPasses} komplette Benchmarks hintereinander; jeder Durchlauf wird einzeln archiviert.");
@@ -862,7 +884,7 @@ public partial class MainWindow : Window
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Render);
 
                 var result = await runner.RunAsync(
-                    options,
+                    runOptions,
                     Progress,
                     _benchmarkCancellation.Token,
                     onRunCompleted: OnRunCompleted,
@@ -1099,6 +1121,7 @@ public partial class MainWindow : Window
         var maxTokens = ParseInt(MaxTokensTextBox.Text, "Max Tokens", -1, min: -1);
         var timeoutSeconds = ParseInt(TimeoutTextBox.Text, "Timeout", BenchmarkDefaults.OfficialRequestTimeoutSeconds, min: 30);
         var seed = ParseInt(SeedTextBox.Text, "Seed", 12345, min: int.MinValue);
+        var maxCrashRetries = ParseInt(ServerCrashRetriesTextBox?.Text ?? "3", "Crash-Retries", ServerCrashDiagnostics.DefaultMaxRetries, min: 0);
         var outputDirectory = string.IsNullOrWhiteSpace(OutputDirectoryTextBox.Text)
             ? null
             : Path.IsPathRooted(OutputDirectoryTextBox.Text.Trim())
@@ -1132,7 +1155,8 @@ public partial class MainWindow : Window
             ArchiveDirectory = _paths.ArchiveRoot,
             ArchiveMirrorDirectory = _paths.RepositoryArchiveRoot,
             QuantOverride = string.IsNullOrWhiteSpace(QuantTextBox.Text) ? null : QuantTextBox.Text.Trim(),
-            ScoringProfile = SelectedScoringProfile
+            ScoringProfile = SelectedScoringProfile,
+            MaxServerCrashRetries = maxCrashRetries
         };
     }
 
@@ -1316,6 +1340,12 @@ public partial class MainWindow : Window
                     _livePendingStatusWarning = true;
                     _livePendingLogs.Add("Stream-Schutz ausgelöst; Anfrage wird abgebrochen: " + delta.Text);
                     App.Diagnostics?.Warn($"Stream guard triggered (Run {_activeRunNumber}): {delta.Text}");
+                    break;
+
+                case ChatStreamDeltaKind.ServerCrashRecovery:
+                    _livePendingStatusText = "Server-Crash erkannt — " + delta.Text;
+                    _livePendingStatusWarning = true;
+                    App.Diagnostics?.Warn($"Server crash recovery (Run {_activeRunNumber}): {delta.Text}");
                     break;
             }
         }
@@ -1556,6 +1586,10 @@ public partial class MainWindow : Window
                 $"TP neu: {result.Comparison.AddedTruePositiveIds.Count}\n" +
                 $"FP Run1 → Run2: {result.Comparison.Run1FalsePositives} → {result.Comparison.Run2FalsePositives}\n" +
                 $"TP-Retention: {(result.Comparison.TruePositiveRetention is double retention ? retention.ToString("P1") : "n/a")}";
+            if (result.ServerCrashRecovery is { Crashed: true } crash)
+            {
+                ComparisonTextBlock.Text += $"\nServer-Crash-Recovery (ohne Score-Einfluss): {crash.CrashCount}× Crash, {crash.RetriesUsed}/{crash.MaxRetries} Retries";
+            }
         }
         else if (result.RunNotes.Count > 0)
         {
@@ -2585,6 +2619,7 @@ public partial class MainWindow : Window
         MaxTokensTextBox.IsEnabled = !busy;
         TimeoutTextBox.IsEnabled = !busy;
         SeedTextBox.IsEnabled = !busy;
+        ServerCrashRetriesTextBox.IsEnabled = !busy;
         RepeatCountTextBox.IsReadOnly = busy;
         OutputDirectoryTextBox.IsEnabled = !busy;
         SkipResponseFormatCheckBox.IsEnabled = !busy;

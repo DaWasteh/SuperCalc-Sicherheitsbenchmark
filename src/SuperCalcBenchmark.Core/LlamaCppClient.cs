@@ -325,6 +325,14 @@ public sealed class LlamaCppClient : IDisposable
             if (!completion.Success)
             {
                 errors.Add($"{attempt.Label}: {completion.Error}");
+                if (completion.IsServerCrash)
+                {
+                    throw new LlamaServerCrashException(
+                        $"Chat completion failed. Attempts: {string.Join(" | ", errors)}",
+                        completion.FailureKind ?? "transport_error",
+                        completion.HttpStatusCode);
+                }
+
                 continue;
             }
 
@@ -348,7 +356,10 @@ public sealed class LlamaCppClient : IDisposable
             }
 
             firstSuccessful ??= result;
-            if (result.LoopDetected || result.ManuallyStopped || result.SafetyCapReached)
+            if (result.LoopDetected
+                || result.ManuallyStopped
+                || result.SafetyCapReached
+                || string.Equals(result.FinishReason, "stream_error", StringComparison.OrdinalIgnoreCase))
             {
                 return result;
             }
@@ -498,7 +509,15 @@ public sealed class LlamaCppClient : IDisposable
         return request;
     }
 
-    private async Task<(bool Success, ChatCompletionResult? Result, string Error)> PostChatCompletionAsync(
+    private sealed record ChatPostOutcome(
+        bool Success,
+        ChatCompletionResult? Result,
+        string Error,
+        bool IsServerCrash = false,
+        string? FailureKind = null,
+        int? HttpStatusCode = null);
+
+    private async Task<ChatPostOutcome> PostChatCompletionAsync(
         string serverUrl,
         object request,
         CancellationToken cancellationToken,
@@ -516,13 +535,21 @@ public sealed class LlamaCppClient : IDisposable
 
             if (!response.IsSuccessStatusCode)
             {
-                return (false, null, $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}: {TrimForError(responseText)}");
+                var isServerCrash = ServerCrashDiagnostics.IsRetryableServerStatus(response.StatusCode, responseText);
+                var statusCode = (int)response.StatusCode;
+                return new ChatPostOutcome(
+                    false,
+                    null,
+                    $"HTTP {statusCode} {response.ReasonPhrase}: {TrimForError(responseText)}",
+                    IsServerCrash: isServerCrash,
+                    FailureKind: isServerCrash ? $"http_{statusCode}" : null,
+                    HttpStatusCode: statusCode);
             }
 
             try
             {
                 var extracted = ExtractChatMessageContent(responseText);
-                return (true, new ChatCompletionResult
+                return new ChatPostOutcome(true, new ChatCompletionResult
                 {
                     AssistantContent = extracted.AssistantContent,
                     ReasoningContent = extracted.ReasoningContent,
@@ -539,16 +566,21 @@ public sealed class LlamaCppClient : IDisposable
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
-                return (false, null, $"Could not parse chat response: {ex.Message}. Raw: {TrimForError(responseText)}");
+                return new ChatPostOutcome(false, null, $"Could not parse chat response: {ex.Message}. Raw: {TrimForError(responseText)}");
             }
         }
         catch (OperationCanceledException) when (IsManualAbort(manualAbortToken, cancellationToken))
         {
-            return (true, CreateManualAbortResult(requestJson, assistantContent: string.Empty, reasoningContent: string.Empty, rawResponse: string.Empty), string.Empty);
+            return new ChatPostOutcome(true, CreateManualAbortResult(requestJson, assistantContent: string.Empty, reasoningContent: string.Empty, rawResponse: string.Empty), string.Empty);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        {
+            var failureKind = ServerCrashDiagnostics.TryClassifyTransportException(ex, out var classified) ? classified : "connection_error";
+            return new ChatPostOutcome(false, null, $"Request failed: {ex.Message}", IsServerCrash: true, FailureKind: failureKind);
         }
     }
 
-    private async Task<(bool Success, ChatCompletionResult? Result, string Error)> PostChatCompletionStreamingAsync(
+    private async Task<ChatPostOutcome> PostChatCompletionStreamingAsync(
         string serverUrl,
         object request,
         IProgress<ChatStreamDelta>? streamProgress,
@@ -572,6 +604,10 @@ public sealed class LlamaCppClient : IDisposable
         var loopDiagnosticsSummary = string.Empty;
         var safetyCapReached = false;
         var safetyCapReason = string.Empty;
+        var sawSseData = false;
+        var sawDoneMarker = false;
+        string? serverFailureKind = null;
+        string? streamErrorDetail = null;
         var loopState = new StreamLoopState(abortOnReasoningLoop);
         // With ResponseHeadersRead, HttpClient.Timeout does not cover reading the body; enforce
         // the configured request timeout on the whole stream so it cannot hang indefinitely.
@@ -597,7 +633,15 @@ public sealed class LlamaCppClient : IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 var errorBody = await response.Content.ReadAsStringAsync(operationToken).ConfigureAwait(false);
-                return (false, null, $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}: {TrimForError(errorBody)}");
+                var isServerCrash = ServerCrashDiagnostics.IsRetryableServerStatus(response.StatusCode, errorBody);
+                var statusCode = (int)response.StatusCode;
+                return new ChatPostOutcome(
+                    false,
+                    null,
+                    $"HTTP {statusCode} {response.ReasonPhrase}: {TrimForError(errorBody)}",
+                    IsServerCrash: isServerCrash,
+                    FailureKind: isServerCrash ? $"http_{statusCode}" : null,
+                    HttpStatusCode: statusCode);
             }
 
             await using var stream = await response.Content.ReadAsStreamAsync(operationToken).ConfigureAwait(false);
@@ -640,8 +684,11 @@ public sealed class LlamaCppClient : IDisposable
 
                 if (string.Equals(payload, "[DONE]", StringComparison.Ordinal))
                 {
+                    sawDoneMarker = true;
                     break;
                 }
+
+                sawSseData = true;
 
                 if (streamSink is not null)
                 {
@@ -687,11 +734,22 @@ public sealed class LlamaCppClient : IDisposable
                     break;
                 }
             }
+
+            if (sawSseData
+                && !sawDoneMarker
+                && string.IsNullOrWhiteSpace(finishReason)
+                && !loopDetected
+                && !safetyCapReached)
+            {
+                finishReason = "stream_error";
+                serverFailureKind = "stream_error";
+                streamErrorDetail = "SSE stream ended unexpectedly before [DONE] or finish_reason (server likely crashed).";
+            }
         }
         catch (OperationCanceledException) when (IsManualAbort(manualAbortToken, cancellationToken))
         {
             streamSink?.Flush();
-            return (true, BuildStreamingResult(
+            return new ChatPostOutcome(true, BuildStreamingResult(
                 requestJson,
                 contentBuilder,
                 reasoningBuilder,
@@ -712,7 +770,7 @@ public sealed class LlamaCppClient : IDisposable
         {
             if (contentBuilder.Length == 0 && reasoningBuilder.Length == 0)
             {
-                return (false, null, $"Streaming read exceeded the request timeout of {_httpClient.Timeout}.");
+                return new ChatPostOutcome(false, null, $"Streaming read exceeded the request timeout of {_httpClient.Timeout}.");
             }
 
             // Keep the partial answer for transparency, but mark it: an incomplete stream is
@@ -721,16 +779,28 @@ public sealed class LlamaCppClient : IDisposable
         }
         catch (Exception ex) when (ex is IOException or HttpRequestException or JsonException)
         {
+            var isTransportCrash = ex is IOException or HttpRequestException;
+            var classifiedKind = isTransportCrash
+                ? (ServerCrashDiagnostics.TryClassifyTransportException(ex, out var classified) ? classified : "stream_error")
+                : null;
+
             // If we already accumulated something, fall through and return it as a partial
             // result so the run still has data (flagged as incomplete); otherwise report the error.
             if (contentBuilder.Length == 0 && reasoningBuilder.Length == 0)
             {
-                return (false, null, $"Streaming read failed: {ex.Message}");
+                return new ChatPostOutcome(
+                    false,
+                    null,
+                    $"Streaming read failed: {ex.Message}",
+                    IsServerCrash: isTransportCrash,
+                    FailureKind: classifiedKind);
             }
 
             if (string.IsNullOrWhiteSpace(finishReason) || string.Equals(finishReason, "stop", StringComparison.OrdinalIgnoreCase))
             {
                 finishReason = "stream_error";
+                serverFailureKind = classifiedKind ?? "stream_error";
+                streamErrorDetail = $"{ex.GetType().Name}: {ex.Message}";
             }
         }
 
@@ -743,7 +813,7 @@ public sealed class LlamaCppClient : IDisposable
                 var extracted = ExtractChatMessageContent(fallbackText);
                 var trimmedFallback = fallbackText.TrimEnd();
                 streamSink?.WriteRawText(trimmedFallback);
-                return (true, new ChatCompletionResult
+                return new ChatPostOutcome(true, new ChatCompletionResult
                 {
                     AssistantContent = extracted.AssistantContent,
                     ReasoningContent = extracted.ReasoningContent,
@@ -764,12 +834,12 @@ public sealed class LlamaCppClient : IDisposable
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException)
             {
-                return (false, null, $"Could not parse non-SSE chat response: {ex.Message}. Raw: {TrimForError(nonSseBuilder.ToString())}");
+                return new ChatPostOutcome(false, null, $"Could not parse non-SSE chat response: {ex.Message}. Raw: {TrimForError(nonSseBuilder.ToString())}");
             }
         }
 
         streamSink?.Flush();
-        return (true, BuildStreamingResult(
+        return new ChatPostOutcome(true, BuildStreamingResult(
             requestJson,
             contentBuilder,
             reasoningBuilder,
@@ -782,7 +852,9 @@ public sealed class LlamaCppClient : IDisposable
             safetyCapReason,
             manuallyStopped: false,
             promptTokens: promptTokens,
-            completionTokens: completionTokens), string.Empty);
+            completionTokens: completionTokens,
+            serverFailureKind: serverFailureKind,
+            streamErrorDetail: streamErrorDetail), string.Empty);
     }
 
     private static ChatCompletionResult BuildStreamingResult(
@@ -798,7 +870,9 @@ public sealed class LlamaCppClient : IDisposable
         string safetyCapReason,
         bool manuallyStopped,
         int? promptTokens,
-        int? completionTokens)
+        int? completionTokens,
+        string? serverFailureKind = null,
+        string? streamErrorDetail = null)
     {
         var inlineRaw = rawBuilder is null ? string.Empty : rawBuilder.ToString().TrimEnd();
         var rawChars = streamSink is not null ? streamSink.RawResponseChars : inlineRaw.Length;
@@ -823,7 +897,9 @@ public sealed class LlamaCppClient : IDisposable
             UsedResponseFormat = requestJson.Contains("response_format", StringComparison.Ordinal),
             UsedThinkingControl = requestJson.Contains("chat_template_kwargs", StringComparison.Ordinal),
             RetriedWithoutResponseFormat = false,
-            RetriedWithoutThinkingControl = false
+            RetriedWithoutThinkingControl = false,
+            ServerFailureKind = serverFailureKind,
+            StreamErrorDetail = streamErrorDetail
         };
     }
 

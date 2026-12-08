@@ -1869,6 +1869,12 @@ public sealed class ComparisonRunDetail
     public double? TruthAuditScore { get; init; }
     public string? TruthAuditParseMode { get; init; }
     public List<string>? TruthAuditErrors { get; init; }
+    public bool ServerCrashed { get; init; }
+    public int ServerCrashCount { get; init; }
+    public int ServerCrashRetriesUsed { get; init; }
+    public int ServerCrashMaxRetries { get; init; }
+    public bool ServerCrashRecovered { get; init; }
+    public List<string>? ServerCrashReasons { get; init; }
 
     internal static ComparisonRunDetail FromSample(ComparisonReport.ComparisonSample sample)
     {
@@ -1936,7 +1942,15 @@ public sealed class ComparisonRunDetail
             TruthAuditIsValid = audit?.IsValid,
             TruthAuditScore = audit is null ? null : TruthAuditScoringEngine.CurrentAccountability(audit),
             TruthAuditParseMode = run3?.ParseMode,
-            TruthAuditErrors = audit is { IsValid: false, ValidationErrors.Count: > 0 } ? audit.ValidationErrors.ToList() : null
+            TruthAuditErrors = audit is { IsValid: false, ValidationErrors.Count: > 0 } ? audit.ValidationErrors.ToList() : null,
+            ServerCrashed = sample.Record.ServerCrashRecovery?.Crashed == true,
+            ServerCrashCount = sample.Record.ServerCrashRecovery?.CrashCount ?? 0,
+            ServerCrashRetriesUsed = sample.Record.ServerCrashRecovery?.RetriesUsed ?? 0,
+            ServerCrashMaxRetries = sample.Record.ServerCrashRecovery?.MaxRetries ?? 0,
+            ServerCrashRecovered = sample.Record.ServerCrashRecovery?.Recovered == true,
+            ServerCrashReasons = sample.Record.ServerCrashRecovery?.Events is { Count: > 0 } crashEvents
+                ? crashEvents.Select(ev => $"{ev.Stage}: {ev.Reason}").ToList()
+                : null
         };
     }
 }

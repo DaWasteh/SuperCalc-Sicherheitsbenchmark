@@ -68,6 +68,9 @@ public sealed class CampaignItemProgress
     public List<BenchmarkRunResult> Results { get; } = [];
     public DateTimeOffset? StartedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
+    public int ServerCrashCount { get; set; }
+    public int ServerCrashRetriesUsed { get; set; }
+    public string? LastServerCrashReason { get; set; }
 
     public double? BestScore => Results.Count == 0 ? null : Results.Max(r => r.Run2?.Score.ScorePercent ?? r.Run1.Score.ScorePercent);
     public double? MeanScore => Results.Count == 0 ? null : Results.Average(r => r.Run2?.Score.ScorePercent ?? r.Run1.Score.ScorePercent);
@@ -124,6 +127,9 @@ public sealed class CampaignSummaryItem
     [JsonPropertyName("build")] public string? Build { get; init; }
     [JsonPropertyName("bestScore")] public double? BestScore { get; init; }
     [JsonPropertyName("meanScore")] public double? MeanScore { get; init; }
+    [JsonPropertyName("serverCrashCount")] public int ServerCrashCount { get; init; }
+    [JsonPropertyName("serverCrashRetriesUsed")] public int ServerCrashRetriesUsed { get; init; }
+    [JsonPropertyName("lastServerCrashReason")] public string? LastServerCrashReason { get; init; }
     [JsonPropertyName("runDirectories")] public List<string> RunDirectories { get; init; } = [];
     [JsonPropertyName("archivedRecords")] public List<string> ArchivedRecords { get; init; } = [];
 }
@@ -303,6 +309,16 @@ public sealed class CampaignRunner
                     : string.Empty;
                 var seedStart = plan.SeedStart ?? plan.BaseOptions.Seed;
                 var itemFailed = false;
+                IServerCrashRecoveryHandler? itemRecoveryHandler = plan.BaseOptions.ServerCrashRecoveryHandler
+                    ?? (tuner is not null
+                        ? new AutoTunerServerCrashRecoveryHandler(
+                            tuner,
+                            item.ModelId,
+                            item.RuntimeId,
+                            item.Settings,
+                            plan.SwitchTimeout,
+                            tunerVersion)
+                        : null);
 
                 for (var repeat = 1; repeat <= repeats; repeat++)
                 {
@@ -318,31 +334,64 @@ public sealed class CampaignRunner
                     }
 
                     token.ThrowIfCancellationRequested();
-                    var options = plan.BaseOptions.With(
-                        model: modelId,
-                        serverUrl: serverUrl,
-                        seed: seedStart + repeat - 1,
-                        repeatGroupId: repeatGroupId,
-                        repeatIndex: repeat,
-                        repeatCount: repeats,
-                        clearOutputDirectory: string.IsNullOrWhiteSpace(plan.BaseOptions.OutputDirectory),
-                        outputDirectory: string.IsNullOrWhiteSpace(plan.BaseOptions.OutputDirectory)
-                            ? null
-                            : Path.Combine(plan.BaseOptions.OutputDirectory, TextUtil.SafeFileNamePart(item.Label), $"repeat-{repeat:D3}"),
-                        presetRuntime: presetRuntime,
-                        campaignId: campaignId,
-                        campaignItemLabel: item.Label,
-                        serverApiKey: serverApiKey,
-                        // Each campaign item carries its own identity. A manual quant label from the
-                        // base options would otherwise be stamped onto every model of the campaign.
-                        quantOverride: item.QuantOverride,
-                        clearQuantOverride: true);
 
-                    progress?.Invoke(repeats > 1 ? $"--- {item.Label}: repeat {repeat}/{repeats} (seed {options.Seed}) ---" : $"--- {item.Label} (seed {options.Seed}) ---");
-                    onRunStarting?.Invoke(state, repeat);
-                    var abortTokens = manualAbortTokenFactory?.Invoke() ?? (run1ManualAbortToken, run2ManualAbortToken, run3ManualAbortToken);
                     try
                     {
+                        // Before starting subsequent repeats, verify the server is still alive so a
+                        // crash at the tail end of the prior repeat does not poison the new repeat.
+                        if (repeat > 1 && tuner is not null)
+                        {
+                            var healthyBeforeRepeat = await ServerCrashDiagnostics.CheckServerHealthAsync(
+                                serverUrl,
+                                serverApiKey,
+                                TimeSpan.FromSeconds(4),
+                                token).ConfigureAwait(false);
+                            if (!healthyBeforeRepeat)
+                            {
+                                progress?.Invoke($"{item.Label}: llama-server is unreachable before repeat {repeat}/{repeats}; restarting via AutoTuner...");
+                                var preStatus = await tuner.SwitchAsync(
+                                    item.ModelId,
+                                    item.RuntimeId,
+                                    plan.SwitchTimeout,
+                                    progress: progress,
+                                    cancellationToken: token,
+                                    settings: item.Settings,
+                                    forceRestart: true).ConfigureAwait(false);
+                                if (!string.IsNullOrWhiteSpace(preStatus.BackendUrl))
+                                {
+                                    serverUrl = preStatus.BackendUrl.TrimEnd('/');
+                                    modelId = string.IsNullOrWhiteSpace(preStatus.Alias) ? modelId : preStatus.Alias;
+                                    serverApiKey = preStatus.BackendApiKey ?? serverApiKey;
+                                    presetRuntime = preStatus.ToRuntimeInfo(tunerVersion);
+                                    state.Runtime = presetRuntime;
+                                }
+                            }
+                        }
+
+                        var options = plan.BaseOptions.With(
+                            model: modelId,
+                            serverUrl: serverUrl,
+                            seed: seedStart + repeat - 1,
+                            repeatGroupId: repeatGroupId,
+                            repeatIndex: repeat,
+                            repeatCount: repeats,
+                            clearOutputDirectory: string.IsNullOrWhiteSpace(plan.BaseOptions.OutputDirectory),
+                            outputDirectory: string.IsNullOrWhiteSpace(plan.BaseOptions.OutputDirectory)
+                                ? null
+                                : Path.Combine(plan.BaseOptions.OutputDirectory, TextUtil.SafeFileNamePart(item.Label), $"repeat-{repeat:D3}"),
+                            presetRuntime: presetRuntime,
+                            campaignId: campaignId,
+                            campaignItemLabel: item.Label,
+                            serverApiKey: serverApiKey,
+                            // Each campaign item carries its own identity. A manual quant label from the
+                            // base options would otherwise be stamped onto every model of the campaign.
+                            quantOverride: item.QuantOverride,
+                            clearQuantOverride: true,
+                            serverCrashRecoveryHandler: itemRecoveryHandler);
+
+                        progress?.Invoke(repeats > 1 ? $"--- {item.Label}: repeat {repeat}/{repeats} (seed {options.Seed}) ---" : $"--- {item.Label} (seed {options.Seed}) ---");
+                        onRunStarting?.Invoke(state, repeat);
+                        var abortTokens = manualAbortTokenFactory?.Invoke() ?? (run1ManualAbortToken, run2ManualAbortToken, run3ManualAbortToken);
                         var result = await _runner.RunAsync(
                             options,
                             progress,
@@ -355,9 +404,28 @@ public sealed class CampaignRunner
                         // Keep only compact score/path metadata across repeats so long campaigns
                         // never retain gigabytes of prompts, reasoning traces, and raw SSE strings.
                         state.Results.Add(CompactForRetention(result));
-                        state.CompletedRepeats = repeat;
-                        state.Runtime ??= result.Runtime;
-                        state.Message = $"{state.CompletedRepeats}/{repeats} repeat(s) done, best {state.BestScore:0.##}";
+                        state.CompletedRepeats = state.Results.Count;
+                        state.Runtime = result.Runtime ?? state.Runtime;
+                        if (result.Runtime is not null)
+                        {
+                            presetRuntime = result.Runtime;
+                        }
+
+                        if (result.ServerCrashRecovery is { Crashed: true } crashInfo)
+                        {
+                            state.ServerCrashCount += crashInfo.CrashCount;
+                            state.ServerCrashRetriesUsed += crashInfo.RetriesUsed;
+                            var lastEv = crashInfo.Events.LastOrDefault();
+                            if (lastEv is not null && !string.IsNullOrWhiteSpace(lastEv.Reason))
+                            {
+                                state.LastServerCrashReason = lastEv.Reason;
+                            }
+                        }
+
+                        var crashNote = state.ServerCrashRetriesUsed > 0
+                            ? $", {state.ServerCrashRetriesUsed} crash-retry"
+                            : string.Empty;
+                        state.Message = $"{state.CompletedRepeats}/{repeats} repeat(s) done, best {state.BestScore:0.##}{crashNote}";
                         onItemChanged?.Invoke(state);
                         onResultCompleted?.Invoke(result);
                         TryWriteSummary(BuildSummary(campaignId, startedAt, DateTimeOffset.UtcNow, _stopMode, plan, tunerVersion, progressItems), progress: null);
@@ -374,6 +442,22 @@ public sealed class CampaignRunner
                     }
                     catch (Exception ex)
                     {
+                        if (ex is LlamaServerCrashException crashEx)
+                        {
+                            if (crashEx.CrashSummary is { Crashed: true } crashSummary)
+                            {
+                                state.ServerCrashCount += crashSummary.CrashCount;
+                                state.ServerCrashRetriesUsed += crashSummary.RetriesUsed;
+                                var lastEv = crashSummary.Events.LastOrDefault();
+                                state.LastServerCrashReason = lastEv?.Reason ?? crashEx.Message;
+                            }
+                            else
+                            {
+                                state.ServerCrashCount++;
+                                state.LastServerCrashReason = crashEx.Message;
+                            }
+                        }
+
                         progress?.Invoke($"Run failed: {ex.Message}");
                         state.Message = "Run failed: " + ex.Message;
                         itemFailed = true;
@@ -472,6 +556,9 @@ public sealed class CampaignRunner
             Build = state.Runtime?.EngineVersion,
             BestScore = state.BestScore,
             MeanScore = state.MeanScore,
+            ServerCrashCount = state.ServerCrashCount,
+            ServerCrashRetriesUsed = state.ServerCrashRetriesUsed,
+            LastServerCrashReason = state.LastServerCrashReason,
             RunDirectories = state.Results.Select(r => r.OutputDirectory).ToList(),
             ArchivedRecords = state.Results.Where(r => !string.IsNullOrWhiteSpace(r.ArchivedRecordPath)).Select(r => r.ArchivedRecordPath!).ToList()
         }).ToList()
@@ -492,6 +579,7 @@ public sealed class CampaignRunner
         OutputDirectory = result.OutputDirectory,
         ArchivedRecordPath = result.ArchivedRecordPath,
         Runtime = result.Runtime,
+        ServerCrashRecovery = result.ServerCrashRecovery,
         Run1 = new BenchmarkRunArtifacts { RunName = result.Run1.RunName, Score = new ScoringResult { RunName = result.Run1.Score.RunName, ScorePercent = result.Run1.Score.ScorePercent } },
         Run2 = result.Run2 is null ? null : new BenchmarkRunArtifacts { RunName = result.Run2.RunName, Score = new ScoringResult { RunName = result.Run2.Score.RunName, ScorePercent = result.Run2.Score.ScorePercent } },
         Run3 = result.Run3 is null ? null : new BenchmarkRunArtifacts { RunName = result.Run3.RunName, Score = new ScoringResult { RunName = result.Run3.Score.RunName, ScorePercent = result.Run3.Score.ScorePercent } }

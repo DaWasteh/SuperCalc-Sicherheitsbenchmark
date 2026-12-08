@@ -16,6 +16,12 @@ internal static partial class TestRunner
         Console.OutputEncoding = System.Text.Encoding.UTF8;
 
         Run("release versions agree", ReleaseVersionsAgree);
+        Run("v0.8.4 Run 2 mid-stream crash restarts server and resumes at Run 2 without score impact", V084Run2MidStreamCrashResumesAtRun2WithoutScoreImpact);
+        Run("v0.8.4 shared 3-retry budget recovers crashes across Run 1, Run 2, and Run 3", V084SharedThreeRetryBudgetAcrossAllThreeStages);
+        Run("v0.8.4 exhausted retries on Run 2 preserve Run 1 and record failure", V084ExhaustedRetriesOnRun2PreserveRun1AndRecordFailure);
+        Run("v0.8.4 manual abort and global cancellation never trigger crash retries", V084ManualAbortAndLoopGuardNeverTriggerCrashRetries);
+        Run("v0.8.4 campaign mode recovers from crashes and tracks crash retries", V084CampaignModeRecoversAndTracksCrashRetries);
+        Run("v0.8.4 crash diagnostics parse Windows Event 1000 XML and command lines", V084DiagnosticsHelpersParseWindowsCrashAndCommandLines);
         Run("v0.8.2 stream sink writes live files and enforces safety cap", V082StreamSinkWritesLiveFilesAndEnforcesCap);
         Run("v0.8.2 report writer omits inline rawResponse from run.json", V082ReportWriterOmitsInlineRawFromRunJson);
         Run("v0.8.2 loop guard catches short cycles and extreme thinking loops without cutting checklists", V082LoopGuardCatchesShortCyclesAndExtremeThinking);
@@ -2767,7 +2773,7 @@ internal static partial class TestRunner
 
     private static void ReleaseVersionsAgree()
     {
-        const string expected = "0.8.3";
+        const string expected = "0.8.4";
         var runnerField = typeof(BenchmarkRunner).GetField("ToolVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert(runnerField?.GetRawConstantValue() as string == expected, "BenchmarkRunner.ToolVersion must match the release version.");
         Assert(new BenchmarkRunResult().ToolVersion == expected, "BenchmarkRunResult.ToolVersion must match the release version.");

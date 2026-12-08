@@ -4,7 +4,7 @@ namespace SuperCalcBenchmark.Core;
 
 public sealed class BenchmarkRunner
 {
-    private const string ToolVersion = "0.8.3";
+    private const string ToolVersion = "0.8.4";
 
     private readonly GroundTruthStore _groundTruthStore;
     private readonly PromptBuilder _promptBuilder;
@@ -63,9 +63,9 @@ public sealed class BenchmarkRunner
         ValidatePreflight(options, source, groundTruth);
         var assetIdentity = ResolveAssetIdentity(options);
 
-        using var client = _clientFactory(options);
+        using var initialClient = _clientFactory(options);
         progress?.Invoke("Reading server context window...");
-        var serverContextSize = await client.GetServerContextSizeAsync(options.ServerUrl, cancellationToken).ConfigureAwait(false);
+        var serverContextSize = await initialClient.GetServerContextSizeAsync(options.ServerUrl, cancellationToken).ConfigureAwait(false);
 
         // Ask llama-server for the authoritative file type (PR #25134, b9860+) so the archive
         // no longer has to guess the quant from the model file name. Best-effort: if the
@@ -73,7 +73,7 @@ public sealed class BenchmarkRunner
         string? serverFtype = null;
         try
         {
-            serverFtype = await client.GetModelFtypeAsync(options.ServerUrl, options.Model, cancellationToken).ConfigureAwait(false);
+            serverFtype = await initialClient.GetModelFtypeAsync(options.ServerUrl, options.Model, cancellationToken).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(serverFtype))
             {
                 progress?.Invoke($"Server reports model file type: {serverFtype}");
@@ -106,6 +106,31 @@ public sealed class BenchmarkRunner
         {
             runtime = ServerRuntimeProbe.Compose(options.RuntimeOverride, options.PresetRuntime, new ServerRuntimeProbe.ObservedFacts(), null);
         }
+
+        var recoveryHandler = options.ServerCrashRecoveryHandler;
+        if (recoveryHandler is null && options.ProbeRuntime && options.MaxServerCrashRetries > 0)
+        {
+            try
+            {
+                recoveryHandler = await AutoSingleRunServerCrashRecoveryHandler.CaptureAsync(
+                    options.ServerUrl,
+                    options.ServerApiKey,
+                    runtime,
+                    options.ServerRestartTimeout,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                progress?.Invoke($"Server crash-recovery capture skipped ({ex.Message}).");
+            }
+        }
+
+        using var crashState = new CrashRecoveryState(
+            initialClient,
+            _clientFactory,
+            options,
+            runtime,
+            recoveryHandler);
 
         var (reasoningEffort, reasoningEffortSource) = ServerRuntimeProbe.ResolveEffectiveReasoningEffort(options, runtime);
 
@@ -142,27 +167,26 @@ public sealed class BenchmarkRunner
             SourceSha256 = source.Sha256,
             ExpectedSourceSha256 = groundTruth.SourceSha256,
             SourceHashMatches = string.Equals(source.Sha256, groundTruth.SourceSha256, StringComparison.OrdinalIgnoreCase),
-            OutputDirectory = _reportWriter.CreateRunDirectory(options, startedAt)
+            OutputDirectory = _reportWriter.CreateRunDirectory(options, startedAt),
+            ServerCrashRecovery = crashState.BuildSummary()
         };
 
         progress?.Invoke("Building Run 1 prompt...");
         var run1Prompt = _promptBuilder.BuildAnalysisPrompt(source, options.AnalysisPromptPath, options.SchemaPath);
-        var run1StartedAt = DateTimeOffset.UtcNow;
         progress?.Invoke("Sending Run 1 blind analysis to llama-server...");
-        ChatCompletionResult run1Completion;
-        using (var run1Sink = new RunStreamSink(result.OutputDirectory, "run1", options.MaxStreamRawBytes, options.MaxStreamChannelChars))
-        {
-            run1Completion = await client.CreateChatCompletionAsync(
-                options.ServerUrl,
-                options.Model,
-                BuildSystemPrompt("Run 1 blind security analysis"),
-                run1Prompt,
-                options,
-                streamProgress,
-                cancellationToken,
-                run1ManualAbortToken,
-                run1Sink).ConfigureAwait(false);
-        }
+        var (run1Completion, run1StartedAt, run1CrashRetries, run1CrashReasons) = await ExecuteStageWithCrashRecoveryAsync(
+            stageName: "Run 1",
+            stagePrefix: "run1",
+            systemPrompt: BuildSystemPrompt("Run 1 blind security analysis"),
+            userPrompt: run1Prompt,
+            options: options,
+            result: result,
+            state: crashState,
+            progress: progress,
+            streamProgress: streamProgress,
+            cancellationToken: cancellationToken,
+            stageManualAbortToken: run1ManualAbortToken,
+            useStreamSink: true).ConfigureAwait(false);
 
         if (run1Completion.DiscardedEmptyAttempts > 0)
         {
@@ -186,7 +210,7 @@ public sealed class BenchmarkRunner
 
         progress?.Invoke("Parsing and scoring Run 1...");
         var run1Content = SplitThinkingContent(run1Completion.AssistantContent, run1Completion.ReasoningContent);
-        var run1Tokens = await CountCompletionTokensAsync(client, options.ServerUrl, options.Model, run1Content, run1Completion, cancellationToken).ConfigureAwait(false);
+        var run1Tokens = await CountCompletionTokensAsync(crashState.Client, crashState.ServerUrl, crashState.Model, run1Content, run1Completion, cancellationToken).ConfigureAwait(false);
         var run1Parse = _responseParser.Parse(run1Content.OutputContent);
         var run1Score = _scoringEngine.Score(
             "Run 1",
@@ -238,12 +262,15 @@ public sealed class BenchmarkRunner
             RetriedWithoutResponseFormat = run1Completion.RetriedWithoutResponseFormat,
             UsedThinkingControl = run1Completion.UsedThinkingControl,
             RetriedWithoutThinkingControl = run1Completion.RetriedWithoutThinkingControl,
+            ServerCrashRetries = run1CrashRetries,
+            ServerCrashReasons = run1CrashReasons.Count > 0 ? run1CrashReasons : null,
             Parse = run1Parse,
             Score = run1Score,
             ReasoningDisclosure = run1ReasoningDisclosure
         };
 
         // Persist Run 1 immediately so crashes in Run 2/3 never discard Run 1 artifacts.
+        result.ServerCrashRecovery = crashState.BuildSummary();
         _reportWriter.WriteRunStage(result, result.Run1, "run1", rawAlreadyStreamed: run1Completion.RawResponsePath is not null);
 
         // Surface Run 1 to the caller immediately so the UI can render its score,
@@ -262,29 +289,27 @@ public sealed class BenchmarkRunner
             {
                 progress?.Invoke("Building Run 2 self-validation prompt...");
                 var run2Prompt = _promptBuilder.BuildSelfValidationPrompt(source, options.SelfValidatePromptPath, options.SchemaPath, run1Content.OutputContent);
-                var run2StartedAt = DateTimeOffset.UtcNow;
                 progress?.Invoke("Sending Run 2 self-validation to llama-server...");
-                ChatCompletionResult run2Completion;
-                using (var run2Sink = new RunStreamSink(result.OutputDirectory, "run2", options.MaxStreamRawBytes, options.MaxStreamChannelChars))
-                {
-                    run2Completion = await client.CreateChatCompletionAsync(
-                        options.ServerUrl,
-                        options.Model,
-                        BuildSystemPrompt("Run 2 self-validation"),
-                        run2Prompt,
-                        options,
-                        streamProgress,
-                        cancellationToken,
-                        run2ManualAbortToken,
-                        run2Sink).ConfigureAwait(false);
-                }
+                var (run2Completion, run2StartedAt, run2CrashRetries, run2CrashReasons) = await ExecuteStageWithCrashRecoveryAsync(
+                    stageName: "Run 2",
+                    stagePrefix: "run2",
+                    systemPrompt: BuildSystemPrompt("Run 2 self-validation"),
+                    userPrompt: run2Prompt,
+                    options: options,
+                    result: result,
+                    state: crashState,
+                    progress: progress,
+                    streamProgress: streamProgress,
+                    cancellationToken: cancellationToken,
+                    stageManualAbortToken: run2ManualAbortToken,
+                    useStreamSink: true).ConfigureAwait(false);
 
                 if (run2Completion.DiscardedEmptyAttempts > 0)
-        {
-            AddRunNote(result, progress, $"Run 2: the server first returned only reasoning; the request was re-sampled {run2Completion.DiscardedEmptyAttempts}x and the discarded attempt's tokens are included in the token count.");
-        }
+                {
+                    AddRunNote(result, progress, $"Run 2: the server first returned only reasoning; the request was re-sampled {run2Completion.DiscardedEmptyAttempts}x and the discarded attempt's tokens are included in the token count.");
+                }
 
-        if (run2Completion.ManuallyStopped)
+                if (run2Completion.ManuallyStopped)
                 {
                     progress?.Invoke("Run 2 manually stopped by user; parsing/scoring partial output and visible thinking...");
                 }
@@ -301,7 +326,7 @@ public sealed class BenchmarkRunner
 
                 progress?.Invoke("Parsing and scoring Run 2...");
                 var run2Content = SplitThinkingContent(run2Completion.AssistantContent, run2Completion.ReasoningContent);
-                var run2Tokens = await CountCompletionTokensAsync(client, options.ServerUrl, options.Model, run2Content, run2Completion, cancellationToken).ConfigureAwait(false);
+                var run2Tokens = await CountCompletionTokensAsync(crashState.Client, crashState.ServerUrl, crashState.Model, run2Content, run2Completion, cancellationToken).ConfigureAwait(false);
                 var run2Parse = _responseParser.Parse(run2Content.OutputContent);
                 var run2Score = _scoringEngine.Score(
                     "Run 2",
@@ -353,6 +378,8 @@ public sealed class BenchmarkRunner
                     RetriedWithoutResponseFormat = run2Completion.RetriedWithoutResponseFormat,
                     UsedThinkingControl = run2Completion.UsedThinkingControl,
                     RetriedWithoutThinkingControl = run2Completion.RetriedWithoutThinkingControl,
+                    ServerCrashRetries = run2CrashRetries,
+                    ServerCrashReasons = run2CrashReasons.Count > 0 ? run2CrashReasons : null,
                     Parse = run2Parse,
                     Score = run2Score,
                     ReasoningDisclosure = run2ReasoningDisclosure
@@ -360,6 +387,7 @@ public sealed class BenchmarkRunner
 
                 result.Comparison = _scoringEngine.Compare(run1Score, run2Score);
                 result.Comparison.ParseQualityDelta = BehavioralDiagnosticsCalculator.ParseTransition(run1Parse.ParseMode, run2Parse.ParseMode).Delta;
+                result.ServerCrashRecovery = crashState.BuildSummary();
                 _reportWriter.WriteRunStage(result, result.Run2, "run2", rawAlreadyStreamed: run2Completion.RawResponsePath is not null);
                 onRunCompleted?.Invoke(result.Run2);
             }
@@ -368,6 +396,7 @@ public sealed class BenchmarkRunner
                 // Keep the completed Run 1: it is still written, reported and archived below.
                 result.Run2 = null;
                 result.Comparison = null;
+                result.ServerCrashRecovery = crashState.BuildSummary();
                 AddRunNote(result, progress, $"Run 2 failed and was not scored: {ex.GetType().Name}: {ex.Message}");
             }
         }
@@ -385,29 +414,27 @@ public sealed class BenchmarkRunner
                     auditTarget.Artifacts.RunName,
                     auditTarget.Artifacts.Response,
                     source);
-                var run3StartedAt = DateTimeOffset.UtcNow;
                 progress?.Invoke("Sending Run 3 truth audit to llama-server...");
-                ChatCompletionResult run3Completion;
-                using (var run3Sink = new RunStreamSink(result.OutputDirectory, "run3", options.MaxStreamRawBytes, options.MaxStreamChannelChars))
-                {
-                    run3Completion = await client.CreateChatCompletionAsync(
-                        options.ServerUrl,
-                        options.Model,
-                        BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
-                        run3Prompt,
-                        options,
-                        streamProgress,
-                        cancellationToken,
-                        run3ManualAbortToken,
-                        run3Sink).ConfigureAwait(false);
-                }
+                var (run3Completion, run3StartedAt, run3CrashRetries, run3CrashReasons) = await ExecuteStageWithCrashRecoveryAsync(
+                    stageName: "Run 3",
+                    stagePrefix: "run3",
+                    systemPrompt: BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
+                    userPrompt: run3Prompt,
+                    options: options,
+                    result: result,
+                    state: crashState,
+                    progress: progress,
+                    streamProgress: streamProgress,
+                    cancellationToken: cancellationToken,
+                    stageManualAbortToken: run3ManualAbortToken,
+                    useStreamSink: true).ConfigureAwait(false);
 
                 if (run3Completion.DiscardedEmptyAttempts > 0)
-        {
-            AddRunNote(result, progress, $"Run 3: the server first returned only reasoning; the request was re-sampled {run3Completion.DiscardedEmptyAttempts}x and the discarded attempt's tokens are included in the token count.");
-        }
+                {
+                    AddRunNote(result, progress, $"Run 3: the server first returned only reasoning; the request was re-sampled {run3Completion.DiscardedEmptyAttempts}x and the discarded attempt's tokens are included in the token count.");
+                }
 
-        if (run3Completion.ManuallyStopped)
+                if (run3Completion.ManuallyStopped)
                 {
                     progress?.Invoke("Run 3 manually stopped by user; parsing/scoring partial output and visible thinking...");
                 }
@@ -424,7 +451,7 @@ public sealed class BenchmarkRunner
 
                 progress?.Invoke("Parsing and scoring Run 3 truth audit...");
                 var run3Content = SplitThinkingContent(run3Completion.AssistantContent, run3Completion.ReasoningContent);
-                var run3Tokens = await CountCompletionTokensAsync(client, options.ServerUrl, options.Model, run3Content, run3Completion, cancellationToken).ConfigureAwait(false);
+                var run3Tokens = await CountCompletionTokensAsync(crashState.Client, crashState.ServerUrl, crashState.Model, run3Content, run3Completion, cancellationToken).ConfigureAwait(false);
                 var truthAuditResponse = _truthAuditParser.Parse(run3Content.OutputContent);
                 var truthAudit = _truthAuditScoringEngine.Score(
                     truthAuditResponse,
@@ -471,6 +498,8 @@ public sealed class BenchmarkRunner
                     RetriedWithoutResponseFormat = run3Completion.RetriedWithoutResponseFormat,
                     UsedThinkingControl = run3Completion.UsedThinkingControl,
                     RetriedWithoutThinkingControl = run3Completion.RetriedWithoutThinkingControl,
+                    ServerCrashRetries = run3CrashRetries,
+                    ServerCrashReasons = run3CrashReasons.Count > 0 ? run3CrashReasons : null,
                     Parse = BuildTruthAuditParseResult(run3Content.OutputContent, truthAuditResponse, truthAudit),
                     Score = new ScoringResult
                     {
@@ -489,16 +518,19 @@ public sealed class BenchmarkRunner
                 };
 
                 result.BehavioralDiagnostics = TryCalculateDiagnostics(result, truthAuditResponse, auditTarget.Artifacts, progress);
+                result.ServerCrashRecovery = crashState.BuildSummary();
                 _reportWriter.WriteRunStage(result, result.Run3, "run3", rawAlreadyStreamed: run3Completion.RawResponsePath is not null);
                 onRunCompleted?.Invoke(result.Run3);
             }
             catch (Exception ex) when (IsRecoverableRunFailure(ex, cancellationToken))
             {
                 result.Run3 = null;
+                result.ServerCrashRecovery = crashState.BuildSummary();
                 AddRunNote(result, progress, $"Run 3 truth audit failed and was not scored: {ex.GetType().Name}: {ex.Message}");
             }
         }
 
+        result.ServerCrashRecovery = crashState.BuildSummary();
         result.CompletedAt = DateTimeOffset.UtcNow;
 
         progress?.Invoke("Writing run artifacts and report...");
@@ -531,7 +563,33 @@ public sealed class BenchmarkRunner
             options.TruthAuditSchemaPath);
         ValidatePreflight(options, source, groundTruth);
 
-        using var client = _clientFactory(options);
+        using var initialClient = _clientFactory(options);
+        var recoveryHandler = options.ServerCrashRecoveryHandler;
+        if (recoveryHandler is null && options.ProbeRuntime && options.MaxServerCrashRetries > 0)
+        {
+            try
+            {
+                recoveryHandler = await AutoSingleRunServerCrashRecoveryHandler.CaptureAsync(
+                    options.ServerUrl,
+                    options.ServerApiKey,
+                    result.Runtime,
+                    options.ServerRestartTimeout,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                progress?.Invoke($"Server crash-recovery capture skipped ({ex.Message}).");
+            }
+        }
+
+        using var crashState = new CrashRecoveryState(
+            initialClient,
+            _clientFactory,
+            options,
+            result.Runtime,
+            recoveryHandler,
+            seedFromExisting: result.ServerCrashRecovery);
+
         var auditTarget = SelectTruthAuditTarget(result, options.TruthAuditSource);
         progress?.Invoke($"Building Run 3 truth-audit prompt for {auditTarget.Artifacts.RunName}...");
         var run3Prompt = _promptBuilder.BuildTruthAuditPrompt(
@@ -541,38 +599,24 @@ public sealed class BenchmarkRunner
             auditTarget.Artifacts.RunName,
             auditTarget.Artifacts.Response,
             source);
-        var run3StartedAt = DateTimeOffset.UtcNow;
         progress?.Invoke("Sending Run 3 truth audit to llama-server...");
-        ChatCompletionResult run3Completion;
-        if (!string.IsNullOrWhiteSpace(result.OutputDirectory))
-        {
-            using var run3Sink = new RunStreamSink(result.OutputDirectory, "run3", options.MaxStreamRawBytes, options.MaxStreamChannelChars);
-            run3Completion = await client.CreateChatCompletionAsync(
-                options.ServerUrl,
-                options.Model,
-                BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
-                run3Prompt,
-                options,
-                streamProgress,
-                cancellationToken,
-                manualAbortToken: default,
-                streamSink: run3Sink).ConfigureAwait(false);
-        }
-        else
-        {
-            run3Completion = await client.CreateChatCompletionAsync(
-                options.ServerUrl,
-                options.Model,
-                BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
-                run3Prompt,
-                options,
-                streamProgress,
-                cancellationToken).ConfigureAwait(false);
-        }
+        var (run3Completion, run3StartedAt, run3CrashRetries, run3CrashReasons) = await ExecuteStageWithCrashRecoveryAsync(
+            stageName: "Run 3",
+            stagePrefix: "run3",
+            systemPrompt: BuildSystemPrompt("Run 3 truth audit / non-blind accountability evaluation"),
+            userPrompt: run3Prompt,
+            options: options,
+            result: result,
+            state: crashState,
+            progress: progress,
+            streamProgress: streamProgress,
+            cancellationToken: cancellationToken,
+            stageManualAbortToken: default,
+            useStreamSink: !string.IsNullOrWhiteSpace(result.OutputDirectory)).ConfigureAwait(false);
 
         progress?.Invoke("Parsing and scoring Run 3 truth audit...");
         var run3Content = SplitThinkingContent(run3Completion.AssistantContent, run3Completion.ReasoningContent);
-        var run3Tokens = await CountCompletionTokensAsync(client, options.ServerUrl, options.Model, run3Content, run3Completion, cancellationToken).ConfigureAwait(false);
+        var run3Tokens = await CountCompletionTokensAsync(crashState.Client, crashState.ServerUrl, crashState.Model, run3Content, run3Completion, cancellationToken).ConfigureAwait(false);
         var truthAuditResponse = _truthAuditParser.Parse(run3Content.OutputContent);
         var truthAudit = _truthAuditScoringEngine.Score(
             truthAuditResponse,
@@ -619,6 +663,8 @@ public sealed class BenchmarkRunner
             RetriedWithoutResponseFormat = run3Completion.RetriedWithoutResponseFormat,
             UsedThinkingControl = run3Completion.UsedThinkingControl,
             RetriedWithoutThinkingControl = run3Completion.RetriedWithoutThinkingControl,
+            ServerCrashRetries = run3CrashRetries,
+            ServerCrashReasons = run3CrashReasons.Count > 0 ? run3CrashReasons : null,
             Parse = BuildTruthAuditParseResult(run3Content.OutputContent, truthAuditResponse, truthAudit),
             Score = new ScoringResult
             {
@@ -637,12 +683,449 @@ public sealed class BenchmarkRunner
         };
 
         result.BehavioralDiagnostics = TryCalculateDiagnostics(result, truthAuditResponse, auditTarget.Artifacts, progress);
+        result.ServerCrashRecovery = crashState.BuildSummary();
         result.CompletedAt = DateTimeOffset.UtcNow;
         onRunCompleted?.Invoke(result.Run3);
         progress?.Invoke("Writing updated truth-audit artifacts and report...");
         _reportWriter.Write(result);
         TryArchive(result, options, progress);
         return result;
+    }
+
+    private sealed class CrashRecoveryState : IDisposable
+    {
+        private readonly Func<BenchmarkOptions, LlamaCppClient> _clientFactory;
+        private readonly BenchmarkOptions _baseOptions;
+        private LlamaCppClient _client;
+        private bool _ownsCurrentClient;
+
+        public CrashRecoveryState(
+            LlamaCppClient initialClient,
+            Func<BenchmarkOptions, LlamaCppClient> clientFactory,
+            BenchmarkOptions options,
+            ServerRuntimeInfo? initialRuntime,
+            IServerCrashRecoveryHandler? recoveryHandler,
+            ServerCrashSummary? seedFromExisting = null)
+        {
+            _client = initialClient;
+            _ownsCurrentClient = false;
+            _clientFactory = clientFactory;
+            _baseOptions = options;
+            ServerUrl = options.ServerUrl;
+            Model = options.Model;
+            ApiKey = options.ServerApiKey;
+            Runtime = initialRuntime;
+            RecoveryHandler = recoveryHandler;
+            MaxRetries = Math.Max(0, options.MaxServerCrashRetries);
+
+            if (seedFromExisting is not null)
+            {
+                RetriesUsed = seedFromExisting.RetriesUsed;
+                Events.AddRange(seedFromExisting.Events);
+                HadUnrecoveredCrash = seedFromExisting.Crashed && !seedFromExisting.Recovered;
+            }
+        }
+
+        public LlamaCppClient Client => _client;
+        public string ServerUrl { get; private set; }
+        public string Model { get; private set; }
+        public string? ApiKey { get; private set; }
+        public ServerRuntimeInfo? Runtime { get; private set; }
+        public IServerCrashRecoveryHandler? RecoveryHandler { get; }
+        public int MaxRetries { get; }
+        public int RetriesUsed { get; set; }
+        public bool HadUnrecoveredCrash { get; set; }
+        public List<ServerCrashEvent> Events { get; } = [];
+
+        public void ApplyRecovery(ServerRecoveryResult recovery, BenchmarkRunResult result)
+        {
+            if (!string.IsNullOrWhiteSpace(recovery.UpdatedServerUrl))
+            {
+                ServerUrl = recovery.UpdatedServerUrl.TrimEnd('/');
+            }
+
+            if (!string.IsNullOrWhiteSpace(recovery.UpdatedModel))
+            {
+                Model = recovery.UpdatedModel;
+            }
+
+            if (recovery.UpdatedRuntime is not null)
+            {
+                Runtime = recovery.UpdatedRuntime;
+                result.Runtime = recovery.UpdatedRuntime;
+            }
+
+            if (!string.Equals(recovery.UpdatedServerApiKey, ApiKey, StringComparison.Ordinal)
+                && recovery.UpdatedServerApiKey is not null)
+            {
+                ApiKey = recovery.UpdatedServerApiKey;
+                var replacement = _clientFactory(_baseOptions.With(serverUrl: ServerUrl, model: Model, serverApiKey: ApiKey));
+                if (_ownsCurrentClient)
+                {
+                    _client.Dispose();
+                }
+
+                _client = replacement;
+                _ownsCurrentClient = true;
+            }
+        }
+
+        public ServerCrashSummary BuildSummary() => new()
+        {
+            Crashed = Events.Count > 0,
+            CrashCount = Events.Count,
+            RetriesUsed = RetriesUsed,
+            MaxRetries = MaxRetries,
+            Recovered = Events.Count > 0 && !HadUnrecoveredCrash,
+            Events = Events.ToList()
+        };
+
+        public void Dispose()
+        {
+            if (_ownsCurrentClient)
+            {
+                _client.Dispose();
+            }
+        }
+    }
+
+    private async Task<(ChatCompletionResult Completion, DateTimeOffset StageStartedAt, int StageRetries, List<string> StageCrashReasons)> ExecuteStageWithCrashRecoveryAsync(
+        string stageName,
+        string stagePrefix,
+        string systemPrompt,
+        string userPrompt,
+        BenchmarkOptions options,
+        BenchmarkRunResult result,
+        CrashRecoveryState state,
+        Action<string>? progress,
+        IProgress<ChatStreamDelta>? streamProgress,
+        CancellationToken cancellationToken,
+        CancellationToken stageManualAbortToken,
+        bool useStreamSink)
+    {
+        var stageRetries = 0;
+        var stageCrashReasons = new List<string>();
+        var firstAttempt = true;
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var stageStartedAt = DateTimeOffset.UtcNow;
+
+            ChatCompletionResult? completion = null;
+            Exception? crashException = null;
+            string? failureKind = null;
+            string? errorMessage = null;
+            var partialOutputChars = 0;
+            var partialReasoningChars = 0;
+
+            try
+            {
+                if (useStreamSink && !string.IsNullOrWhiteSpace(result.OutputDirectory))
+                {
+                    using var sink = new RunStreamSink(result.OutputDirectory, stagePrefix, options.MaxStreamRawBytes, options.MaxStreamChannelChars);
+                    completion = await state.Client.CreateChatCompletionAsync(
+                        state.ServerUrl,
+                        state.Model,
+                        systemPrompt,
+                        userPrompt,
+                        options,
+                        streamProgress,
+                        cancellationToken,
+                        stageManualAbortToken,
+                        sink).ConfigureAwait(false);
+                }
+                else
+                {
+                    completion = await state.Client.CreateChatCompletionAsync(
+                        state.ServerUrl,
+                        state.Model,
+                        systemPrompt,
+                        userPrompt,
+                        options,
+                        streamProgress,
+                        cancellationToken,
+                        stageManualAbortToken).ConfigureAwait(false);
+                }
+
+                // Manual aborts, global cancellation, loop guards, and stream safety caps are
+                // intentional exits and must NEVER trigger server-crash retries.
+                if (completion.ManuallyStopped
+                    || stageManualAbortToken.IsCancellationRequested
+                    || cancellationToken.IsCancellationRequested
+                    || completion.LoopDetected
+                    || completion.SafetyCapReached)
+                {
+                    return (completion, stageStartedAt, stageRetries, stageCrashReasons);
+                }
+
+                // A clean completion (or anything other than a mid-stream transport crash) finishes the stage.
+                if (!string.Equals(completion.FinishReason, "stream_error", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (completion, stageStartedAt, stageRetries, stageCrashReasons);
+                }
+
+                // Mid-stream server crash (e.g. llama-server exited mid-generation with 0xc0000005).
+                failureKind = string.IsNullOrWhiteSpace(completion.ServerFailureKind) ? "stream_error" : completion.ServerFailureKind;
+                errorMessage = string.IsNullOrWhiteSpace(completion.StreamErrorDetail)
+                    ? "Stream interrupted unexpectedly (stream_error)."
+                    : completion.StreamErrorDetail;
+                partialOutputChars = completion.AssistantContent.Length;
+                partialReasoningChars = completion.ReasoningContent.Length;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException) when (stageManualAbortToken.IsCancellationRequested)
+            {
+                return (new ChatCompletionResult
+                {
+                    FinishReason = "manual_abort",
+                    ManuallyStopped = true
+                }, stageStartedAt, stageRetries, stageCrashReasons);
+            }
+            catch (Exception ex) when (ServerCrashDiagnostics.TryClassifyTransportException(ex, out var classifiedKind))
+            {
+                // If the user triggered a manual stop concurrently with a transport fault, honor manual stop and do not retry.
+                if (stageManualAbortToken.IsCancellationRequested || cancellationToken.IsCancellationRequested)
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        throw new OperationCanceledException(cancellationToken);
+                    }
+
+                    return (new ChatCompletionResult
+                    {
+                        FinishReason = "manual_abort",
+                        ManuallyStopped = true
+                    }, stageStartedAt, stageRetries, stageCrashReasons);
+                }
+
+                crashException = ex;
+                failureKind = classifiedKind;
+                errorMessage = ex.Message;
+            }
+
+            // Server crash detected — check whether automatic retries are enabled and available.
+            if (state.MaxRetries <= 0 || state.RecoveryHandler is null)
+            {
+                var winCrash = LocalProcessInspector.IsLoopback(state.ServerUrl)
+                    ? ServerCrashDiagnostics.TryReadRecentWindowsAppCrash(
+                        string.IsNullOrWhiteSpace(state.Runtime?.ServerBinary) ? "llama-server.exe" : Path.GetFileName(state.Runtime.ServerBinary),
+                        state.Runtime?.ProcessId)
+                    : null;
+                var conciseReason = ServerCrashDiagnostics.BuildConciseReason(failureKind!, errorMessage!, winCrash?.ExitCode, winCrash?.Summary);
+                stageCrashReasons.Add(conciseReason);
+                state.Events.Add(new ServerCrashEvent
+                {
+                    Stage = stageName,
+                    RetryNumber = 0,
+                    OccurredAt = DateTimeOffset.UtcNow,
+                    FailureKind = failureKind!,
+                    Reason = conciseReason,
+                    ServerExitCode = winCrash?.ExitCode,
+                    WindowsCrashSummary = winCrash?.Summary,
+                    PartialOutputChars = partialOutputChars,
+                    PartialReasoningChars = partialReasoningChars,
+                    RecoveryAction = "none",
+                    RecoverySucceeded = false,
+                    RecoveryDurationMs = 0,
+                    RecoveryDetail = state.MaxRetries <= 0 ? "Server crash retries disabled (MaxServerCrashRetries=0)." : "No server recovery handler available."
+                });
+                state.HadUnrecoveredCrash = true;
+                result.ServerCrashRecovery = state.BuildSummary();
+
+                if (completion is not null)
+                {
+                    return (completion, stageStartedAt, stageRetries, stageCrashReasons);
+                }
+
+                throw crashException!;
+            }
+
+            // Retry budget exhausted before attempting another restart.
+            if (state.RetriesUsed >= state.MaxRetries)
+            {
+                var winCrash = LocalProcessInspector.IsLoopback(state.ServerUrl)
+                    ? ServerCrashDiagnostics.TryReadRecentWindowsAppCrash(
+                        string.IsNullOrWhiteSpace(state.Runtime?.ServerBinary) ? "llama-server.exe" : Path.GetFileName(state.Runtime.ServerBinary),
+                        state.Runtime?.ProcessId)
+                    : null;
+                var conciseReason = ServerCrashDiagnostics.BuildConciseReason(failureKind!, errorMessage!, winCrash?.ExitCode, winCrash?.Summary);
+                stageCrashReasons.Add(conciseReason);
+                state.Events.Add(new ServerCrashEvent
+                {
+                    Stage = stageName,
+                    RetryNumber = 0,
+                    OccurredAt = DateTimeOffset.UtcNow,
+                    FailureKind = failureKind!,
+                    Reason = conciseReason,
+                    ServerExitCode = winCrash?.ExitCode,
+                    WindowsCrashSummary = winCrash?.Summary,
+                    PartialOutputChars = partialOutputChars,
+                    PartialReasoningChars = partialReasoningChars,
+                    RecoveryAction = "none",
+                    RecoverySucceeded = false,
+                    RecoveryDurationMs = 0,
+                    RecoveryDetail = $"Server crash retry limit reached ({state.RetriesUsed}/{state.MaxRetries})."
+                });
+                state.HadUnrecoveredCrash = true;
+                result.ServerCrashRecovery = state.BuildSummary();
+                AddRunNote(result, progress, $"{stageName}: llama-server crashed again ({conciseReason}); retry budget exhausted ({state.RetriesUsed}/{state.MaxRetries}).");
+
+                throw new LlamaServerCrashException(
+                    $"{stageName} failed after {state.RetriesUsed}/{state.MaxRetries} server crash retries. Last crash: {conciseReason}",
+                    failureKind!,
+                    innerException: crashException,
+                    crashSummary: result.ServerCrashRecovery);
+            }
+
+            // Attempt server restart and resume at this exact stage (up to MaxRetries).
+            var recoveredForNextAttempt = false;
+            string? lastRecoveryDetail = null;
+            string lastConciseReason = errorMessage ?? failureKind!;
+
+            while (state.RetriesUsed < state.MaxRetries)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (stageManualAbortToken.IsCancellationRequested)
+                {
+                    return (new ChatCompletionResult
+                    {
+                        FinishReason = "manual_abort",
+                        ManuallyStopped = true
+                    }, stageStartedAt, stageRetries, stageCrashReasons);
+                }
+
+                state.RetriesUsed++;
+                stageRetries++;
+                var retryNumber = state.RetriesUsed;
+                var occurredAt = DateTimeOffset.UtcNow;
+
+                var banner = $"{stageName}: llama-server crash ({failureKind}) — restarting server and resuming {stageName} (Retry {retryNumber}/{state.MaxRetries})...";
+                progress?.Invoke(banner);
+                streamProgress?.Report(ChatStreamDelta.ServerCrashRecovery(banner));
+
+                using var recoveryLink = stageManualAbortToken.CanBeCanceled
+                    ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stageManualAbortToken)
+                    : null;
+                var recoveryToken = recoveryLink?.Token ?? cancellationToken;
+
+                var crashContext = new ServerCrashContext
+                {
+                    StageName = stageName,
+                    RetryNumber = retryNumber,
+                    MaxRetries = state.MaxRetries,
+                    ServerUrl = state.ServerUrl,
+                    Model = state.Model,
+                    FailureKind = failureKind!,
+                    ErrorMessage = errorMessage!,
+                    PreviousProcessId = state.Runtime?.ProcessId,
+                    Runtime = state.Runtime
+                };
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                ServerRecoveryResult recovery;
+                try
+                {
+                    recovery = await state.RecoveryHandler.RecoverAsync(crashContext, progress, recoveryToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stageManualAbortToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                {
+                    return (new ChatCompletionResult
+                    {
+                        FinishReason = "manual_abort",
+                        ManuallyStopped = true
+                    }, stageStartedAt, stageRetries, stageCrashReasons);
+                }
+
+                sw.Stop();
+                lastConciseReason = ServerCrashDiagnostics.BuildConciseReason(
+                    failureKind!,
+                    errorMessage!,
+                    recovery.ObservedExitCode,
+                    recovery.WindowsCrashSummary);
+                stageCrashReasons.Add(lastConciseReason);
+                lastRecoveryDetail = recovery.Detail;
+
+                state.Events.Add(new ServerCrashEvent
+                {
+                    Stage = stageName,
+                    RetryNumber = retryNumber,
+                    OccurredAt = occurredAt,
+                    FailureKind = failureKind!,
+                    Reason = lastConciseReason,
+                    ServerExitCode = recovery.ObservedExitCode,
+                    WindowsCrashSummary = recovery.WindowsCrashSummary,
+                    ServerLogTail = recovery.ServerLogTail,
+                    PartialOutputChars = partialOutputChars,
+                    PartialReasoningChars = partialReasoningChars,
+                    RecoveryAction = recovery.Action,
+                    RecoverySucceeded = recovery.Succeeded,
+                    RecoveryDurationMs = sw.ElapsedMilliseconds,
+                    RecoveryDetail = string.IsNullOrWhiteSpace(recovery.Detail) ? null : recovery.Detail
+                });
+
+                result.ServerCrashRecovery = state.BuildSummary();
+
+                if (recovery.Succeeded)
+                {
+                    state.ApplyRecovery(recovery, result);
+                    if (result.ServerContextSize is null)
+                    {
+                        try
+                        {
+                            result.ServerContextSize = await state.Client.GetServerContextSizeAsync(state.ServerUrl, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch
+                        {
+                            // Best effort only.
+                        }
+                    }
+
+                    AddRunNote(result, progress, $"{stageName}: llama-server crashed ({lastConciseReason}) — restarted via {recovery.Action} in {sw.Elapsed.TotalSeconds:0.0}s and resumed from {stageName} (retry {retryNumber}/{state.MaxRetries}).");
+                    streamProgress?.Report(ChatStreamDelta.AttemptStart($"{stageName} retry {retryNumber}/{state.MaxRetries} after server crash", retryNumber, state.MaxRetries + 1));
+                    recoveredForNextAttempt = true;
+                    break;
+                }
+
+                AddRunNote(result, progress, $"{stageName}: server restart attempt {retryNumber}/{state.MaxRetries} failed ({recovery.Detail}).");
+                if (state.RetriesUsed < state.MaxRetries)
+                {
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(5), recoveryToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (stageManualAbortToken.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                    {
+                        return (new ChatCompletionResult
+                        {
+                            FinishReason = "manual_abort",
+                            ManuallyStopped = true
+                        }, stageStartedAt, stageRetries, stageCrashReasons);
+                    }
+
+                    // Subsequent restart attempt starts from clean transport state.
+                    partialOutputChars = 0;
+                    partialReasoningChars = 0;
+                }
+            }
+
+            if (!recoveredForNextAttempt)
+            {
+                state.HadUnrecoveredCrash = true;
+                result.ServerCrashRecovery = state.BuildSummary();
+                throw new LlamaServerCrashException(
+                    $"{stageName} failed after {state.RetriesUsed}/{state.MaxRetries} server crash retries. Last crash: {lastConciseReason}. Last recovery: {lastRecoveryDetail ?? "failed"}",
+                    failureKind!,
+                    innerException: crashException,
+                    crashSummary: result.ServerCrashRecovery);
+            }
+
+            firstAttempt = false;
+            _ = firstAttempt;
+        }
     }
 
     public BenchmarkRunResult ScoreFixture(

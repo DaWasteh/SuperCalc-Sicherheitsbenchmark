@@ -193,7 +193,8 @@ public sealed class ArchiveStore
             Runs = runs,
             ScoreVersions = scoreVersions,
             DefaultDetectionProfile = ScoringProfiles.PreferredOf(availableProfiles) ?? availableProfiles[0],
-            AvailableDetectionProfiles = availableProfiles
+            AvailableDetectionProfiles = availableProfiles,
+            ServerCrashRecovery = result.ServerCrashRecovery
         };
     }
 

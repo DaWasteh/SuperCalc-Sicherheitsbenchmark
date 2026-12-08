@@ -282,6 +282,8 @@ public sealed class ArchiveRescorer
                     RetriedWithoutResponseFormat = existingArchiveRun?.RetriedWithoutResponseFormat ?? oldArtifacts?.RetriedWithoutResponseFormat ?? false,
                     UsedThinkingControl = existingArchiveRun?.UsedThinkingControl ?? oldArtifacts?.UsedThinkingControl ?? false,
                     RetriedWithoutThinkingControl = existingArchiveRun?.RetriedWithoutThinkingControl ?? oldArtifacts?.RetriedWithoutThinkingControl ?? false,
+                    ServerCrashRetries = existingArchiveRun?.ServerCrashRetries ?? oldArtifacts?.ServerCrashRetries ?? 0,
+                    ServerCrashReasons = existingArchiveRun?.ServerCrashReasons ?? oldArtifacts?.ServerCrashReasons,
                     Parse = parsed,
                     Score = score,
                     ReasoningDisclosure = disclosure
@@ -400,6 +402,8 @@ public sealed class ArchiveRescorer
                         RetriedWithoutResponseFormat = existingRun3?.RetriedWithoutResponseFormat ?? storedRun.Run3?.RetriedWithoutResponseFormat ?? false,
                         UsedThinkingControl = existingRun3?.UsedThinkingControl ?? storedRun.Run3?.UsedThinkingControl ?? false,
                         RetriedWithoutThinkingControl = existingRun3?.RetriedWithoutThinkingControl ?? storedRun.Run3?.RetriedWithoutThinkingControl ?? false,
+                        ServerCrashRetries = existingRun3?.ServerCrashRetries ?? storedRun.Run3?.ServerCrashRetries ?? 0,
+                        ServerCrashReasons = existingRun3?.ServerCrashReasons ?? storedRun.Run3?.ServerCrashReasons,
                         Parse = new ParseResult
                         {
                             AssistantContent = auditText,
