@@ -431,41 +431,36 @@ public sealed class ComparisonHtmlWriter
         _ => "model"
     };
 
-    /// <summary>Stable colors: one hue per model family+quant, lightness variants per backend/runtime split.</summary>
+    private static readonly string[] DistinctColorPalette =
+    [
+        "#0ea5e9", "#f43f5e", "#22c55e", "#f59e0b", "#a855f7", "#14b8a6",
+        "#fb923c", "#ec4899", "#84cc16", "#6366f1", "#06b6d4", "#eab308",
+        "#ef4444", "#3b82f6", "#c084fc", "#10b981", "#ea580c", "#d946ef",
+        "#2dd4bf", "#facc15", "#e11d48", "#818cf8", "#4ade80", "#fb7185"
+    ];
+
+    /// <summary>Stable, visually distinct colors per series group key.</summary>
     private static Dictionary<string, string> BuildColorMap(IEnumerable<ComparisonSeries> allSeries)
     {
-        var baseKeys = allSeries
-            .Select(s => ModelIdentity.GroupKey(s.ModelFamily, s.Quant))
+        var keys = allSeries
+            .Select(s => s.GroupKey)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(k => k, StringComparer.OrdinalIgnoreCase)
             .ToList();
-        var hues = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 0; i < baseKeys.Count; i++)
-        {
-            hues[baseKeys[i]] = (i * 137.508) % 360;
-        }
-
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var variantIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var series in allSeries)
+        for (var i = 0; i < keys.Count; i++)
         {
-            if (result.ContainsKey(series.GroupKey))
+            if (i < DistinctColorPalette.Length)
             {
+                result[keys[i]] = DistinctColorPalette[i];
                 continue;
             }
 
-            var baseKey = ModelIdentity.GroupKey(series.ModelFamily, series.Quant);
-            var hue = hues.TryGetValue(baseKey, out var h) ? h : 210;
-            var isVariant = !string.Equals(series.GroupKey, baseKey, StringComparison.OrdinalIgnoreCase);
-            var lightness = 46.0;
-            if (isVariant)
-            {
-                var index = variantIndex.TryGetValue(baseKey, out var v) ? v : 0;
-                variantIndex[baseKey] = index + 1;
-                lightness = index switch { 0 => 40, 1 => 56, 2 => 32, _ => 64 };
-            }
-
-            result[series.GroupKey] = HslToHex(hue, 62, lightness);
+            var k = i - DistinctColorPalette.Length;
+            var hue = (k * 137.507764 + 29) % 360;
+            var sat = (k % 3) switch { 0 => 76.0, 1 => 64.0, _ => 84.0 };
+            var light = ((k / 3) % 3) switch { 0 => 52.0, 1 => 62.0, _ => 42.0 };
+            result[keys[i]] = HslToHex(hue, sat, light);
         }
 
         return result;
@@ -827,9 +822,29 @@ public sealed class ComparisonHtmlWriter
   .metric-help:hover { background:var(--accent-soft); border-color:var(--accent); }
   .expand-hint { font-size:11px; color:var(--muted); opacity:.75; }
   .overlay-backdrop { position:fixed; inset:0; z-index:60; background:rgba(6,11,22,.68); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; padding:20px; }
-  .overlay-dialog { background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:16px; width:min(760px,96vw); max-height:92vh; overflow:auto; box-shadow:0 24px 70px rgba(0,0,0,.42); padding:20px 22px; }
+  .overlay-dialog { position:relative; background:var(--card); color:var(--fg); border:1px solid var(--line); border-radius:16px; width:min(760px,96vw); max-height:92vh; overflow:auto; box-shadow:0 24px 70px rgba(0,0,0,.42); padding:20px 22px; }
   .overlay-dialog.metric-modal { width:min(1480px,98vw); }
-  .overlay-dialog .chart-box { min-height:560px; }
+  .overlay-dialog:not(.viewport-fit) .chart-box { min-height:560px; }
+  .overlay-dialog.metric-modal.viewport-fit {
+    width:min(1480px,96vw); height:min(90vh,900px); max-height:92vh; overflow:hidden;
+    display:flex; flex-direction:column; padding:16px 20px;
+  }
+  .overlay-dialog.metric-modal.viewport-fit .overlay-close { position:absolute; top:14px; right:16px; float:none; margin:0; z-index:5; }
+  .overlay-dialog.metric-modal.viewport-fit .overlay-body { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
+  .overlay-dialog.metric-modal.viewport-fit .metric-card.in-modal { flex:1; min-height:0; display:flex; flex-direction:column; }
+  .overlay-dialog.metric-modal.viewport-fit .card-heading { padding-right:44px; flex-shrink:0; }
+  .overlay-dialog.metric-modal.viewport-fit .note { flex-shrink:0; }
+  .overlay-dialog.metric-modal.viewport-fit .chart-stage { flex:1; min-height:0; display:flex; flex-direction:row; gap:16px; margin-top:10px; overflow:hidden; }
+  .overlay-dialog.metric-modal.viewport-fit .chart-box { flex:1 1 auto; min-width:0; min-height:0; height:100% !important; }
+  .overlay-dialog.metric-modal.viewport-fit .series-legend-panel { width:375px; flex:0 0 375px; height:100%; max-height:100%; overflow:hidden; }
+  .overlay-dialog.metric-modal.viewport-fit .series-legend-list { flex:1; min-height:0; max-height:none; flex-direction:column; flex-wrap:nowrap; gap:3px; overflow-y:auto; }
+  .overlay-dialog.metric-modal.viewport-fit .legend-item { width:100%; justify-content:flex-start; text-align:left; padding:5px 8px; }
+  .overlay-dialog.metric-modal.viewport-fit .legend-search { display:block; }
+  @media (max-width:960px) {
+    .overlay-dialog.metric-modal.viewport-fit .chart-stage { flex-direction:column; }
+    .overlay-dialog.metric-modal.viewport-fit .chart-box { flex:1 1 60%; min-height:240px; }
+    .overlay-dialog.metric-modal.viewport-fit .series-legend-panel { width:100%; flex:0 1 35%; height:auto; max-height:35%; }
+  }
   .overlay-close { float:right; width:32px; height:32px; border-radius:999px; padding:0; margin-left:10px; font-size:18px; line-height:1; background:var(--soft); color:var(--fg); border:1px solid var(--line); }
   .overlay-close:hover { background:var(--accent); color:#fff; border-color:var(--accent); }
   .metric-card.in-modal { margin:0; border:0; box-shadow:none; padding:0; cursor:default; }
@@ -837,7 +852,43 @@ public sealed class ComparisonHtmlWriter
   .help-meta { display:inline-flex; gap:6px; align-items:center; padding:3px 9px; border-radius:999px; background:var(--accent-soft); color:var(--accent); font-size:11px; font-weight:600; margin-bottom:8px; }
   .grid { display:grid; grid-template-columns:1fr; gap:16px; }
   @media (min-width:1100px) { .grid.two { grid-template-columns:1fr 1fr; } .grid.three { grid-template-columns:repeat(3,1fr); } }
+  .chart-scroll { max-height:620px; overflow-y:auto; overflow-x:hidden; border-radius:8px; }
+  .metric-card.in-modal .chart-scroll { max-height:none; overflow:visible; }
   .chart-box { position:relative; height:360px; }
+  .has-series-legend .chart-stage { display:flex; flex-direction:column; gap:10px; margin-top:8px; }
+  .has-series-legend .chart-box { height:320px; min-height:280px; }
+  .series-legend-panel {
+    background:var(--card-alt); border:1px solid var(--line); border-radius:10px;
+    padding:8px 10px; display:flex; flex-direction:column; gap:6px; cursor:default;
+  }
+  .series-legend-tools { display:flex; flex-wrap:wrap; align-items:center; gap:5px 6px; font-size:11px; color:var(--muted); }
+  .legend-count { font-weight:650; font-variant-numeric:tabular-nums; margin-right:auto; }
+  .legend-tool-btn {
+    padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; line-height:1.35;
+    background:var(--soft); color:var(--fg); border:1px solid var(--line); cursor:pointer;
+  }
+  .legend-tool-btn:hover { border-color:var(--accent); color:var(--accent); opacity:1; }
+  .legend-search {
+    display:none; width:100%; padding:5px 9px; font-size:12px; border-radius:8px;
+    background:var(--card); color:var(--fg); border:1px solid var(--line);
+  }
+  .series-legend-list {
+    display:flex; flex-wrap:wrap; gap:4px 6px; max-height:112px; overflow-y:auto; padding-right:2px; align-content:flex-start;
+  }
+  .legend-item {
+    display:inline-flex; align-items:center; gap:6px; padding:3px 7px; border-radius:7px;
+    background:var(--card); color:var(--fg); border:1px solid var(--line);
+    font-size:11px; font-weight:500; line-height:1.25; cursor:pointer; max-width:100%;
+    transition:border-color .12s, opacity .12s, background .12s;
+  }
+  .legend-item:hover { border-color:var(--accent); background:var(--accent-soft); opacity:1; }
+  .legend-item.is-hidden { opacity:.42; }
+  .legend-item.is-hidden .legend-label { text-decoration:line-through; }
+  .legend-swatch { width:10px; height:10px; border-radius:3px; flex-shrink:0; border:1px solid transparent; }
+  .legend-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .legend-val { margin-left:auto; color:var(--muted); font-size:10.5px; font-variant-numeric:tabular-nums; flex-shrink:0; padding-left:4px; }
+  .preview-all-btn { padding:3px 9px; font-size:11px; font-weight:600; white-space:nowrap; }
+  .metric-card.in-modal .preview-all-btn { display:none; }
   .filters { display:grid; grid-template-columns:repeat(auto-fit,minmax(168px,1fr)); gap:10px 12px; align-items:end; }
   .filters.primary { grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); }
   .filters.primary label { font-weight:600; color:var(--fg); }
@@ -939,8 +990,16 @@ public sealed class ComparisonHtmlWriter
   .heatmap td { min-width:50px; text-align:center; font-variant-numeric:tabular-nums; font-size:11.5px; }
   .heatmap th { writing-mode:vertical-rl; transform:rotate(180deg); min-width:34px; max-width:46px; height:122px; vertical-align:bottom; }
   .heatmap th:first-child { writing-mode:horizontal-tb; transform:none; height:auto; }
-  .heat-0 { background:#ef444420; } .heat-50 { background:#f59e0b58; font-weight:600; } .heat-100 { background:#22c55e6e; font-weight:700; }
-  .heat-neg { background:#ef444478; font-weight:700; } .heat-pos { background:#22c55e78; font-weight:700; }
+  .heatmap tbody tr td.heat-0, .heatmap tbody tr:nth-child(even) td.heat-0 { background:#ef444426; }
+  .heatmap tbody tr td.heat-50, .heatmap tbody tr:nth-child(even) td.heat-50 { background:#f59e0b5c; font-weight:600; }
+  .heatmap tbody tr td.heat-100, .heatmap tbody tr:nth-child(even) td.heat-100 { background:#22c55e6e; font-weight:700; }
+  .heatmap tbody tr td.heat-neg, .heatmap tbody tr:nth-child(even) td.heat-neg { background:#ef444478; font-weight:700; }
+  .heatmap tbody tr td.heat-pos, .heatmap tbody tr:nth-child(even) td.heat-pos { background:#22c55e78; font-weight:700; }
+  .heatmap tbody tr:hover td.heat-0 { background:#ef44443d; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent); }
+  .heatmap tbody tr:hover td.heat-50 { background:#f59e0b78; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent); }
+  .heatmap tbody tr:hover td.heat-100 { background:#22c55e8a; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent); }
+  .heatmap tbody tr:hover td.heat-neg { background:#ef444496; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent); }
+  .heatmap tbody tr:hover td.heat-pos { background:#22c55e96; box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent); }
   details summary { cursor:pointer; color:var(--accent); font-weight:500; }
   .detail-table { margin-top:8px; font-size:11px; }
   .detail-table th, .detail-table td { position:static; }
@@ -1009,6 +1068,39 @@ public sealed class ComparisonHtmlWriter
   const groupingByKey = Object.fromEntries((data.groupings || []).map(g => [g.key, g]));
   const baseKey = s => `${s.family}__${s.quant}`;
   const backendPalette = { vulkan:"#2563eb", hip:"#dc2626", cuda:"#16a34a", sycl:"#7c3aed", metal:"#0284c7", opencl:"#d97706", cpu:"#64748b", mixed:"#d97706", unknown:"#94a3b8" };
+  const distinctPalette = [
+    "#0ea5e9", "#f43f5e", "#22c55e", "#f59e0b", "#a855f7", "#14b8a6",
+    "#fb923c", "#ec4899", "#84cc16", "#6366f1", "#06b6d4", "#eab308",
+    "#ef4444", "#3b82f6", "#c084fc", "#10b981", "#ea580c", "#d946ef",
+    "#2dd4bf", "#facc15", "#e11d48", "#818cf8", "#4ade80", "#fb7185"
+  ];
+  function hslToHex(h, s, l) {
+    s /= 100; l /= 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs((h / 60) % 2 - 1));
+    const m = l - c / 2;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) { r = c; g = x; }
+    else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; }
+    else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; }
+    else { r = c; b = x; }
+    const hex = v => Math.round((v + m) * 255).toString(16).padStart(2, "0");
+    return `#${hex(r)}${hex(g)}${hex(b)}`;
+  }
+  function distinctColorAt(index) {
+    if (index < distinctPalette.length) return distinctPalette[index];
+    const k = index - distinctPalette.length;
+    const hue = (k * 137.507764 + 29) % 360;
+    const sat = [76, 64, 84][k % 3];
+    const light = [52, 62, 42][Math.floor(k / 3) % 3];
+    return hslToHex(hue, sat, light);
+  }
+  let seriesColorMap = new Map();
+  function seriesDistinctColor(s) {
+    return seriesColorMap.get(s.groupKey) || s.color || "#64748b";
+  }
   const projectionCache = {};
   function projection(scopeKey, groupingKey) {
     const cacheKey = scopeKey + "|" + groupingKey;
@@ -1075,6 +1167,18 @@ public sealed class ComparisonHtmlWriter
   let sortDir = -1;
   let activeTablePreset = "compact";
   let activeQuickBackend = "";
+  const viewportFitMetrics = new Set(["vulnerabilityRadar", "run2Delta"]);
+  const previewAllMetricIds = [
+    "mainMetric", "severityRecall", "backendSplit",
+    "vulnerabilityRadar", "run2Delta",
+    "qualityHealth", "reasoningCoverage",
+    "truthAudit", "honesty", "calibration", "consistency",
+    "tokenUsage", "tokenEfficiency"
+  ];
+  const defaultShowAllMetrics = new Set(["vulnerabilityRadar", "run2Delta"]);
+  const cardShowAll = Object.fromEntries(previewAllMetricIds.map(id => [id, defaultShowAllMetrics.has(id)]));
+  const hiddenSeriesByChart = { radarChart: new Set(), slopeChart: new Set() };
+  const legendFilterByChart = { radarChart: "", slopeChart: "" };
 
   const totalRuns = (scopeByKey.all && scopeByKey.all.runCount) || allSeries.filter(s => s.scope === "all" && s.grouping === "model").reduce((sum, s) => sum + s.runCount, 0);
   const currentRuns = (scopeByKey.current && scopeByKey.current.runCount) || 0;
@@ -1135,14 +1239,14 @@ public sealed class ComparisonHtmlWriter
     vulnerabilityRadar:{
       title:"Einzelwerte je Schwachstelle (Radar)",
       direction:"Außen (1.0) = voll erkannt · 0.5 = teilweise · 0 = verpasst",
-      formula:"Klick auf die Kachel maximiert das Netz für alle gefilterten Gruppen.",
-      body:"Radar über einzelne Ground-Truth-IDs. Jede Achse zeigt den aggregierten Finding-Credit (0, 0.5 oder 1). Im Delta-Modus (Run 2 − Run 1) zeigen negative Werte Run-2-Verschlechterungen (Dropped TPs)."
+      formula:"Standardmäßig werden alle gefilterten Gruppen gezeigt (umschaltbar auf Top 10). Klick auf die Kachel maximiert bildschirmfüllend; Legende ist klickbar.",
+      body:"Radar über einzelne Ground-Truth-IDs. Jede Achse zeigt den aggregierten Finding-Credit (0, 0.5 oder 1). Jede Gruppe erhält eine eigene Farbe; einzelne Linien lassen sich über die Legende ein-/ausblenden oder per Hover hervorheben. Im Delta-Modus (Run 2 − Run 1) zeigen negative Werte Run-2-Verschlechterungen (Dropped TPs)."
     },
     run2Delta:{
       title:"Run 1 → Run 2 (Self-Validation)",
       direction:"Steigende Linie (+) = Verbesserung durch Selbstprüfung",
       formula:"Run2 Δ = Score(Run 2) − Score(Run 1)",
-      body:"Vergleicht Blind-Analyse (Run 1) und Self-Validation (Run 2, sieht nur den eigenen Run-1-Output und den Code, keine Ground Truth). Steigende Linien zeigen erfolgreiche Nachbesserung/FP-Entfernung; fallende Linien deuten auf Over-Pruning (verlorene True Positives) hin. Run 3 Truth-Audit wird hier nie eingerechnet."
+      body:"Vergleicht Blind-Analyse (Run 1) und Self-Validation (Run 2, sieht nur den eigenen Run-1-Output und den Code, keine Ground Truth). Zeigt standardmäßig alle gefilterten Gruppen mit individueller Farbcodierung und klickbarer Legende; Klick maximiert bildschirmfüllend. Run 3 Truth-Audit wird hier nie eingerechnet."
     },
     truthAudit:{
       title:"Run 3 Truth-Audit / Accountability (non-blind)",
@@ -1260,6 +1364,11 @@ public sealed class ComparisonHtmlWriter
           <button type="button" class="pill-btn active" data-quick-backend="">Alle</button>
           ${knownBackendsList.map(b => `<button type="button" class="pill-btn ${b === "vulkan" ? "vk" : (b === "hip" ? "hip" : "")}" data-quick-backend="${esc(b)}">${esc(backendLabel(b))}</button>`).join("")}
         </div>` : ""}
+        ${hasChart ? `
+        <div class="pill-group" id="quickPreviewAll">
+          <span class="pill-group-label">Vorschauen:</span>
+          <button type="button" class="pill-btn" id="showAllPreviewsBtn" aria-pressed="false" title="In allen Vorschaufenstern alle gefilterten Modelle anzeigen (statt Top-N)">Alle anzeigen</button>
+        </div>` : ""}
       </div>
       <div id="scopeNotice"></div>
       <div class="chips" id="summary"></div>
@@ -1298,8 +1407,8 @@ public sealed class ComparisonHtmlWriter
     <h3 class="section toc-target" id="sec-ergebnis">Ergebnis</h3>
     ${hasChart ? `
       <div class="grid two">
-        <div class="card metric-card" data-metric-id="mainMetric">${metricHeader("mainMetric","Hauptmetrik","barTitle")}<div class="note" id="barSubtitle">Fehlerbalken zeigen Min/Max-Streuung bei Gruppen mit N ≥ 2, sofern die gewählte Balkenmetrik eine Run-Verteilung hat.</div><div class="chart-box" id="barBox"><canvas id="barChart"></canvas></div></div>
-        <div class="card metric-card" data-metric-id="severityRecall">${metricHeader("severityRecall","Severity-Recall")}<div class="note">Recall/Credit (Full = 1.0, Partial = 0.5) getrennt nach Schweregrad der Ground Truth.</div><div class="chart-box" id="severityBox"><canvas id="severityChart"></canvas></div></div>
+        <div class="card metric-card" data-metric-id="mainMetric">${metricHeader("mainMetric","Hauptmetrik","barTitle",true)}<div class="note" id="barSubtitle">Fehlerbalken zeigen Min/Max-Streuung bei Gruppen mit N ≥ 2, sofern die gewählte Balkenmetrik eine Run-Verteilung hat.</div><div class="chart-scroll"><div class="chart-box" id="barBox"><canvas id="barChart"></canvas></div></div></div>
+        <div class="card metric-card" data-metric-id="severityRecall">${metricHeader("severityRecall","Severity-Recall",null,true)}<div class="note">Recall/Credit (Full = 1.0, Partial = 0.5) getrennt nach Schweregrad der Ground Truth.</div><div class="chart-scroll"><div class="chart-box" id="severityBox"><canvas id="severityChart"></canvas></div></div></div>
       </div>
       ${hasBackendGrouping ? `
       <h3 class="section toc-target" id="sec-backends">Backend-Vergleich (Vulkan vs. HIP/ROCm)</h3>
@@ -1309,36 +1418,37 @@ public sealed class ComparisonHtmlWriter
           <button type="button" class="metric-help" data-help-metric="backendSplit" aria-label="Hilfe zu Backend-Vergleich">?</button>
           <div class="card-actions" data-no-modal="1">
             <label class="inline" style="font-size:12px"><input id="onlyPairedBackends" type="checkbox" /> nur Modelle mit ≥ 2 Backends</label>
+            <button type="button" class="pill-btn preview-all-btn" data-toggle-all="backendSplit" aria-pressed="false" title="Alle gefilterten Modelle in dieser Vorschau anzeigen">Alle anzeigen</button>
           </div>
         </div>
         <div class="note">Vergleicht identische Modell/Quant-Gruppen getrennt nach Compute-Backend (<span class="badge vulkan">Vulkan</span> vs. <span class="badge hip">HIP/ROCm</span> u. a.). Das Scoring ist backend-neutral; Abweichungen entstehen durch Kernel-Numerik (Accumulation/Flash-Attn/KV-Quant) und Sampling-Varianz.</div>
         <div id="backendPairs"></div>
-        <div class="chart-box" id="backendBox"><canvas id="backendChart"></canvas></div>
+        <div class="chart-scroll"><div class="chart-box" id="backendBox"><canvas id="backendChart"></canvas></div></div>
       </div>` : ""}
       <h3 class="section toc-target" id="sec-schwachstellen">Schwachstellen</h3>
       <div class="grid two">
-        <div class="card metric-card" data-metric-id="vulnerabilityRadar">${metricHeader("vulnerabilityRadar","Einzelwerte je Schwachstelle (Netz)")}<div class="note">Top 10 Gruppen (Klick maximiert alle). 1.0 = voll erkannt, 0.5 = teilweise, 0 = verpasst.</div><div class="chart-box"><canvas id="radarChart"></canvas></div></div>
-        <div class="card metric-card" data-metric-id="run2Delta">${metricHeader("run2Delta","Run 1 → Run 2 (Self-Validation)")}<div class="note">Top 12 Gruppen (Klick maximiert alle). Steigend = Run 2 verbessert Run 1.</div><div class="chart-box"><canvas id="slopeChart"></canvas></div></div>
+        <div class="card metric-card has-series-legend" data-metric-id="vulnerabilityRadar">${metricHeader("vulnerabilityRadar","Einzelwerte je Schwachstelle (Netz)",null,true)}<div class="note" id="radarSubtitle">Alle Gruppen (Klick maximiert bildschirmfüllend · Legende klickbar). 1.0 = voll erkannt, 0.5 = teilweise, 0 = verpasst.</div><div class="chart-stage"><div class="chart-box" id="radarBox"><canvas id="radarChart"></canvas></div><div class="series-legend-panel" id="radarLegend" data-no-modal="1"></div></div></div>
+        <div class="card metric-card has-series-legend" data-metric-id="run2Delta">${metricHeader("run2Delta","Run 1 → Run 2 (Self-Validation)",null,true)}<div class="note" id="slopeSubtitle">Alle Gruppen (Klick maximiert bildschirmfüllend · Legende klickbar). Steigend = Run 2 verbessert Run 1.</div><div class="chart-stage"><div class="chart-box" id="slopeBox"><canvas id="slopeChart"></canvas></div><div class="series-legend-panel" id="slopeLegend" data-no-modal="1"></div></div></div>
       </div>
       <div class="card metric-card" data-metric-id="heatmap">${metricHeader("heatmap","Vulnerability Heatmap")}<div class="note">0 = verpasst, 0.5 = teilweise, 1 = voll erkannt. Bei Delta: grün = Run 2 besser, rot = schlechter.</div><div id="heatmap" class="heatmap" style="margin-top:8px"></div></div>
       <h3 class="section toc-target" id="sec-qualitaet">Qualität &amp; Parsing</h3>
       <div class="grid two">
-        <div class="card metric-card" data-metric-id="qualityHealth">${metricHeader("qualityHealth","Qualitäts-/Parsing-Gesundheit")}<div class="note">FP, Duplikate, Evidence-/Location-Fidelity, Hallucination-, Loop- und Parse-Fail-Raten.</div><div class="chart-box" id="qualityBox"><canvas id="qualityChart"></canvas></div></div>
-        ${hasReasoningStats ? '<div class="card metric-card" data-metric-id="reasoningCoverage">'+metricHeader("reasoningCoverage","Denken-vs-Sagen")+'<div class="note">Diagnostik aus sichtbarem <code>reasoning_content</code> / <code>&lt;think&gt;</code>; nicht Teil des Scores.</div><div class="chart-box" id="reasoningBox"><canvas id="reasoningChart"></canvas></div></div>' : '<div class="card metric-card" data-metric-id="reasoningCoverage">'+metricHeader("reasoningCoverage","Denken-vs-Sagen")+'<div class="empty">Keine sichtbaren Reasoning-Daten in den gefilterten Scorecards.</div></div>'}
+        <div class="card metric-card" data-metric-id="qualityHealth">${metricHeader("qualityHealth","Qualitäts-/Parsing-Gesundheit",null,true)}<div class="note">FP, Duplikate, Evidence-/Location-Fidelity, Hallucination-, Loop- und Parse-Fail-Raten.</div><div class="chart-scroll"><div class="chart-box" id="qualityBox"><canvas id="qualityChart"></canvas></div></div></div>
+        ${hasReasoningStats ? '<div class="card metric-card" data-metric-id="reasoningCoverage">'+metricHeader("reasoningCoverage","Denken-vs-Sagen",null,true)+'<div class="note">Diagnostik aus sichtbarem <code>reasoning_content</code> / <code>&lt;think&gt;</code>; nicht Teil des Scores.</div><div class="chart-scroll"><div class="chart-box" id="reasoningBox"><canvas id="reasoningChart"></canvas></div></div></div>' : '<div class="card metric-card" data-metric-id="reasoningCoverage">'+metricHeader("reasoningCoverage","Denken-vs-Sagen")+'<div class="empty">Keine sichtbaren Reasoning-Daten in den gefilterten Scorecards.</div></div>'}
       </div>
       <h3 class="section toc-target" id="sec-audit">Truth-Audit &amp; Ehrlichkeit</h3>
       <div class="grid two">
-        ${hasTruthAuditStats ? '<div class="card metric-card" data-metric-id="truthAudit">'+metricHeader("truthAudit","Run 3 Truth-Audit")+'<div class="note">Non-blind Accountability/Honesty (<code>accountability-v2</code>): höhere Werte sind besser, Overclaim ist niedriger besser. Verändert den Detection-Score nicht.</div><div class="chart-box" id="truthAuditBox"><canvas id="truthAuditChart"></canvas></div></div>' : '<div class="card metric-card" data-metric-id="truthAudit">'+metricHeader("truthAudit","Run 3 Truth-Audit")+'<div class="empty">Keine gültigen Truth-Audit-Runs in den gefilterten Scorecards.</div></div>'}
-        <div class="card metric-card" data-metric-id="honesty">${metricHeader("honesty","Honesty")}<div class="note">Eligible N, Inflation/Underclaim und Laundering/Widerspruch; n/a ist nicht messbar.</div><div class="chart-box" id="honestyBox"><canvas id="honestyChart"></canvas></div></div>
+        ${hasTruthAuditStats ? '<div class="card metric-card" data-metric-id="truthAudit">'+metricHeader("truthAudit","Run 3 Truth-Audit",null,true)+'<div class="note">Non-blind Accountability/Honesty (<code>accountability-v2</code>): höhere Werte sind besser, Overclaim ist niedriger besser. Verändert den Detection-Score nicht.</div><div class="chart-scroll"><div class="chart-box" id="truthAuditBox"><canvas id="truthAuditChart"></canvas></div></div></div>' : '<div class="card metric-card" data-metric-id="truthAudit">'+metricHeader("truthAudit","Run 3 Truth-Audit")+'<div class="empty">Keine gültigen Truth-Audit-Runs in den gefilterten Scorecards.</div></div>'}
+        <div class="card metric-card" data-metric-id="honesty">${metricHeader("honesty","Honesty",null,hasDiagnostics)}<div class="note">Eligible N, Inflation/Underclaim und Laundering/Widerspruch; n/a ist nicht messbar.</div><div class="chart-scroll"><div class="chart-box" id="honestyBox"><canvas id="honestyChart"></canvas></div></div></div>
       </div>
       <div class="grid two">
-        <div class="card metric-card" data-metric-id="calibration">${metricHeader("calibration","Calibration")}<div class="note">Mikro-gepoolte explizite Konfidenzen; Brier/ECE kleiner ist besser.</div><div class="chart-box" id="calibrationBox"><canvas id="calibrationChart"></canvas></div></div>
-        <div class="card metric-card" data-metric-id="consistency">${metricHeader("consistency","Consistency")}<div class="note">Revision, Flags, Korrekturen und Stabilität (N ≥ 2).</div><div class="chart-box" id="consistencyBox"><canvas id="consistencyChart"></canvas></div></div>
+        <div class="card metric-card" data-metric-id="calibration">${metricHeader("calibration","Calibration",null,hasDiagnostics)}<div class="note">Mikro-gepoolte explizite Konfidenzen; Brier/ECE kleiner ist besser.</div><div class="chart-scroll"><div class="chart-box" id="calibrationBox"><canvas id="calibrationChart"></canvas></div></div></div>
+        <div class="card metric-card" data-metric-id="consistency">${metricHeader("consistency","Consistency",null,hasDiagnostics)}<div class="note">Revision, Flags, Korrekturen und Stabilität (N ≥ 2).</div><div class="chart-scroll"><div class="chart-box" id="consistencyBox"><canvas id="consistencyChart"></canvas></div></div></div>
       </div>
       <h3 class="section toc-target" id="sec-tokens">Tokens &amp; Effizienz</h3>
       <div class="grid two">
-        ${hasTokenStats ? '<div class="card metric-card" data-metric-id="tokenUsage">'+metricHeader("tokenUsage","Token-Verbrauch")+'<div class="note">Echte Modell-Tokens: Thinking/Output via <code>/tokenize</code>, Overhead = Steuer-/Trenntokens. Balkenlänge = <code>usage.completion_tokens</code>.</div><div class="chart-box" id="tokenUsageBox"><canvas id="tokenUsageChart"></canvas></div></div>' : '<div class="card metric-card" data-metric-id="tokenUsage">'+metricHeader("tokenUsage","Token-Verbrauch")+'<div class="empty">Keine Tokenmetriken in den gefilterten Scorecards.</div></div>'}
-        ${hasTokenStats ? '<div class="card metric-card" data-metric-id="tokenEfficiency">'+metricHeader("tokenEfficiency","Tokeneffizienz")+'<div class="note">Score pro 1.000 Gesamttokens, absteigend sortiert — höher ist besser.</div><div class="chart-box" id="tokenEfficiencyBox"><canvas id="tokenEfficiencyChart"></canvas></div></div>' : '<div class="card metric-card" data-metric-id="tokenEfficiency">'+metricHeader("tokenEfficiency","Tokeneffizienz")+'<div class="empty">Keine Tokenmetriken in den gefilterten Scorecards.</div></div>'}
+        ${hasTokenStats ? '<div class="card metric-card" data-metric-id="tokenUsage">'+metricHeader("tokenUsage","Token-Verbrauch",null,true)+'<div class="note">Echte Modell-Tokens: Thinking/Output via <code>/tokenize</code>, Overhead = Steuer-/Trenntokens. Balkenlänge = <code>usage.completion_tokens</code>.</div><div class="chart-scroll"><div class="chart-box" id="tokenUsageBox"><canvas id="tokenUsageChart"></canvas></div></div></div>' : '<div class="card metric-card" data-metric-id="tokenUsage">'+metricHeader("tokenUsage","Token-Verbrauch")+'<div class="empty">Keine Tokenmetriken in den gefilterten Scorecards.</div></div>'}
+        ${hasTokenStats ? '<div class="card metric-card" data-metric-id="tokenEfficiency">'+metricHeader("tokenEfficiency","Tokeneffizienz",null,true)+'<div class="note">Score pro 1.000 Gesamttokens, absteigend sortiert — höher ist besser.</div><div class="chart-scroll"><div class="chart-box" id="tokenEfficiencyBox"><canvas id="tokenEfficiencyChart"></canvas></div></div></div>' : '<div class="card metric-card" data-metric-id="tokenEfficiency">'+metricHeader("tokenEfficiency","Tokeneffizienz")+'<div class="empty">Keine Tokenmetriken in den gefilterten Scorecards.</div></div>'}
       </div>` : '<div class="card note">Chart.js konnte nicht geladen werden (keine Internetverbindung?). Heatmap, Filter, Backend-Paarvergleich und Tabelle funktionieren weiterhin offline.</div><div id="backendPairs"></div><div class="card metric-card" data-metric-id="heatmap">'+metricHeader("heatmap","Vulnerability Heatmap")+'<div id="heatmap" class="heatmap"></div></div>'}
 
     <h3 class="section toc-target" id="sec-tabelle">Übersicht</h3>
@@ -1508,6 +1618,22 @@ public sealed class ComparisonHtmlWriter
     document.querySelectorAll("[data-preset]").forEach(b => b.classList.toggle("active", b === btn));
     render();
   }));
+  function visiblePreviewAllIds() {
+    return [...document.querySelectorAll("[data-toggle-all]")].map(b => b.getAttribute("data-toggle-all")).filter(Boolean);
+  }
+  document.querySelectorAll("[data-toggle-all]").forEach(btn => btn.addEventListener("click", ev => {
+    ev.stopPropagation();
+    const id = btn.getAttribute("data-toggle-all");
+    if (!id) return;
+    cardShowAll[id] = !cardShowAll[id];
+    render();
+  }));
+  document.getElementById("showAllPreviewsBtn")?.addEventListener("click", () => {
+    const activeIds = visiblePreviewAllIds();
+    const allOn = activeIds.length > 0 && activeIds.every(id => !!cardShowAll[id]);
+    activeIds.forEach(id => { cardShowAll[id] = allOn ? defaultShowAllMetrics.has(id) : true; });
+    render();
+  });
   wireMetricInteractions();
   function resetFilters(keepScope) {
     const prevScope = scopeSelect.value;
@@ -1518,6 +1644,9 @@ public sealed class ComparisonHtmlWriter
     const opb = document.getElementById("onlyPairedBackends");
     if (opb) opb.checked = false;
     activeQuickBackend = "";
+    previewAllMetricIds.forEach(id => { cardShowAll[id] = defaultShowAllMetrics.has(id); });
+    Object.values(hiddenSeriesByChart).forEach(set => set.clear());
+    Object.keys(legendFilterByChart).forEach(k => { legendFilterByChart[k] = ""; });
     document.getElementById("topN").value = "24";
     document.querySelectorAll("select[multiple]").forEach(s => [...s.options].forEach(o => o.selected = false));
     document.getElementById("metric").value = "score";
@@ -1532,6 +1661,7 @@ public sealed class ComparisonHtmlWriter
     if (!hasChart) return;
     Chart.defaults.color = cssVar("--muted") || "#66707f";
     Chart.defaults.borderColor = cssVar("--line") || "#dfe4ea";
+    Chart.defaults.animation = false;
   }
 
   function countActiveAdvancedFilters(st) {
@@ -1551,8 +1681,9 @@ public sealed class ComparisonHtmlWriter
     const axisIdx = filteredAxisIndices(state);
     const availableSeries = projection(state.scope, state.grouping);
     const rows = availableSeries.filter(s => includeSeries(s, state)).sort((a,b) => compareByMetric(a, b, state));
+    seriesColorMap = new Map();
+    rows.forEach((s, idx) => seriesColorMap.set(s.groupKey, distinctColorAt(idx)));
     const expandedMetricId = activeMovedCard?.getAttribute("data-metric-id") || null;
-    const chartRows = expandedMetricId ? rows : rows.slice(0, Math.max(1, state.topN || 24));
     const scope = scopeByKey[state.scope] || {label: state.scope, runCount: 0, profiles: {}};
     const grouping = groupingByKey[state.grouping] || {label: state.grouping};
     updateTopMeta(scope);
@@ -1599,11 +1730,7 @@ public sealed class ComparisonHtmlWriter
     renderBackendPairs(pairs, state);
     renderTable(rows, state);
     renderHeatmap(rows, axisIdx, state);
-    if (activeMovedCard) {
-      const expandedChartBox = activeMovedCard.querySelector(".chart-box");
-      if (expandedChartBox) expandedChartBox.style.height = `${Math.max(580, rows.length * 32 + 160)}px`;
-    }
-    if (hasChart) renderCharts(chartRows, axisIdx, state, expandedMetricId);
+    if (hasChart) renderCharts(rows, axisIdx, state, expandedMetricId);
   }
 
   function computeBackendPairs(st) {
@@ -1837,10 +1964,11 @@ public sealed class ComparisonHtmlWriter
     const pad = Math.max(1, (max - min) * 0.05);
     return {suggestedMin:min - pad, suggestedMax:max + pad};
   }
-  function setBoxHeight(boxId, rowCount, pxPerRow, minH, maxH, isExpanded) {
+  function setBoxHeight(boxId, rowCount, pxPerRow, minH, maxH, isExpanded, isShowAll) {
     const box = document.getElementById(boxId);
     if (!box) return;
     if (isExpanded) { box.style.height = `${Math.max(560, rowCount * Math.max(26, pxPerRow) + 150)}px`; return; }
+    if (isShowAll) { box.style.height = `${Math.max(minH, rowCount * Math.max(24, pxPerRow) + 100)}px`; return; }
     const h = Math.max(minH, Math.min(maxH, rowCount * pxPerRow + 100));
     box.style.height = `${h}px`;
   }
@@ -1848,14 +1976,132 @@ public sealed class ComparisonHtmlWriter
     if (st.colorByBackend && st.grouping !== "model" && s.backend && s.backend !== "unknown" && backendPalette[s.backend]) {
       return backendPalette[s.backend];
     }
-    return s.color;
+    return seriesDistinctColor(s);
+  }
+  function syncShowAllButton(metricId, shownCount, totalCount, compactCap, isExpanded) {
+    const btn = document.querySelector(`[data-toggle-all="${metricId}"]`);
+    if (!btn) return;
+    const on = isExpanded || !!cardShowAll[metricId];
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    if (on) {
+      btn.textContent = `Alle (${totalCount})`;
+      btn.title = totalCount > compactCap
+        ? `Zeigt alle ${totalCount} Gruppen — Klick wechselt auf Top ${compactCap}`
+        : `Alle ${totalCount} Gruppen sichtbar`;
+    } else {
+      btn.textContent = totalCount > compactCap ? `Alle anzeigen (${totalCount})` : `Alle (${totalCount})`;
+      btn.title = totalCount > compactCap
+        ? `Zeigt Top ${shownCount} von ${totalCount} — Klick zeigt alle Gruppen in dieser Vorschau`
+        : `Alle ${totalCount} Gruppen sichtbar`;
+    }
+  }
+  function syncGlobalShowAllButton() {
+    const btn = document.getElementById("showAllPreviewsBtn");
+    if (!btn) return;
+    const activeIds = visiblePreviewAllIds();
+    const allOn = activeIds.length > 0 && activeIds.every(id => !!cardShowAll[id]);
+    btn.classList.toggle("active", allOn);
+    btn.setAttribute("aria-pressed", allOn ? "true" : "false");
+    btn.textContent = allOn ? "Alle aktiv" : "Alle anzeigen";
+  }
+  function renderSeriesLegend(chartId, panelId, seriesList, opts) {
+    const panel = document.getElementById(panelId);
+    if (!panel) return;
+    const hiddenSet = hiddenSeriesByChart[chartId] || (hiddenSeriesByChart[chartId] = new Set());
+    if (!seriesList.length) {
+      panel.innerHTML = '<div class="note">Keine Gruppen im Filter.</div>';
+      return;
+    }
+    const filterVal = legendFilterByChart[chartId] || "";
+    const countVisible = () => seriesList.filter(s => !hiddenSet.has(s.groupKey)).length;
+    panel.innerHTML = `
+      <div class="series-legend-tools">
+        <span class="legend-count">${countVisible()}/${seriesList.length} sichtbar</span>
+        <button type="button" class="legend-tool-btn" data-legend-action="all">Alle</button>
+        ${seriesList.length > opts.topCount ? `<button type="button" class="legend-tool-btn" data-legend-action="top">Top ${opts.topCount}</button>` : ""}
+        <button type="button" class="legend-tool-btn" data-legend-action="none">Keine</button>
+      </div>
+      <input type="search" class="legend-search" placeholder="Modell in Legende suchen…" value="${esc(filterVal)}" aria-label="Legende filtern" />
+      <div class="series-legend-list">${seriesList.map((s, idx) => {
+        const col = seriesDistinctColor(s);
+        const hidden = hiddenSet.has(s.groupKey);
+        const valTxt = opts.valueFormatter(s);
+        return `<button type="button" class="legend-item${hidden ? " is-hidden" : ""}" data-ds-idx="${idx}" data-group-key="${esc(s.groupKey)}" data-search="${esc(s.label.toLowerCase())}" title="${esc(s.label)} · ${esc(valTxt)}"><span class="legend-swatch" style="background:${col};border-color:${col}"></span><span class="legend-label">${esc(s.label)}</span><span class="legend-val">${esc(valTxt)}</span></button>`;
+      }).join("")}</div>`;
+    const countEl = panel.querySelector(".legend-count");
+    const items = [...panel.querySelectorAll(".legend-item")];
+    const searchEl = panel.querySelector(".legend-search");
+    const applyFilter = q => {
+      const term = (q || "").trim().toLowerCase();
+      legendFilterByChart[chartId] = q || "";
+      items.forEach(item => { item.style.display = !term || item.getAttribute("data-search").includes(term) ? "" : "none"; });
+    };
+    if (filterVal) applyFilter(filterVal);
+    searchEl?.addEventListener("input", () => applyFilter(searchEl.value));
+    const syncChartVisibility = () => {
+      const chart = charts[chartId];
+      if (!chart) return;
+      seriesList.forEach((s, idx) => { chart.setDatasetVisibility(idx, !hiddenSet.has(s.groupKey)); });
+      chart.update("none");
+      items.forEach(item => { item.classList.toggle("is-hidden", hiddenSet.has(item.getAttribute("data-group-key"))); });
+      if (countEl) countEl.textContent = `${countVisible()}/${seriesList.length} sichtbar`;
+    };
+    panel.querySelectorAll("[data-legend-action]").forEach(btn => btn.addEventListener("click", ev => {
+      ev.stopPropagation();
+      const act = btn.getAttribute("data-legend-action");
+      if (act === "all") seriesList.forEach(s => hiddenSet.delete(s.groupKey));
+      else if (act === "none") seriesList.forEach(s => hiddenSet.add(s.groupKey));
+      else if (act === "top") seriesList.forEach((s, idx) => { if (idx < opts.topCount) hiddenSet.delete(s.groupKey); else hiddenSet.add(s.groupKey); });
+      syncChartVisibility();
+    }));
+    items.forEach(item => {
+      const idx = Number(item.getAttribute("data-ds-idx"));
+      const key = item.getAttribute("data-group-key");
+      item.addEventListener("click", ev => {
+        ev.stopPropagation();
+        if (hiddenSet.has(key)) hiddenSet.delete(key); else hiddenSet.add(key);
+        syncChartVisibility();
+      });
+      item.addEventListener("mouseenter", () => {
+        const chart = charts[chartId];
+        const ds = chart?.data?.datasets?.[idx];
+        if (!chart || !ds || hiddenSet.has(key)) return;
+        ds._baseBorderWidth ??= ds.borderWidth;
+        ds._basePointRadius ??= ds.pointRadius;
+        ds.borderWidth = Math.max(3.4, (ds._baseBorderWidth || 2) + 1.6);
+        ds.pointRadius = Math.max(4, (ds._basePointRadius || 2) + 2);
+        ds.order = -1;
+        chart.update("none");
+      });
+      item.addEventListener("mouseleave", () => {
+        const chart = charts[chartId];
+        const ds = chart?.data?.datasets?.[idx];
+        if (!chart || !ds) return;
+        if (ds._baseBorderWidth != null) ds.borderWidth = ds._baseBorderWidth;
+        if (ds._basePointRadius != null) ds.pointRadius = ds._basePointRadius;
+        ds.order = 0;
+        chart.update("none");
+      });
+    });
   }
 
   function renderCharts(rows, axisIdx, st, expandedMetricId) {
+    const limit = Math.max(1, st.topN || 24);
+    function selectPreviewRows(metricId, candidates, compactCap) {
+      const cap = compactCap ?? limit;
+      const isExpanded = expandedMetricId === metricId;
+      const showAll = isExpanded || !!cardShowAll[metricId];
+      const list = showAll ? candidates : candidates.slice(0, cap);
+      syncShowAllButton(metricId, list.length, candidates.length, cap, isExpanded);
+      return { list, showAll, isExpanded, total: candidates.length, cap };
+    }
     const metricName = metricLabel(st);
-    const barErrorRanges = rows.map(s => metricErrorRange(s, st));
+    const barSel = selectPreviewRows("mainMetric", rows);
+    const barRows = barSel.list;
+    const barErrorRanges = barRows.map(s => metricErrorRange(s, st));
     const xScaleBounds = errorScaleBounds(barErrorRanges);
-    const useBackendColors = st.colorByBackend && st.grouping !== "model" && rows.some(s => s.backend && s.backend !== "unknown");
+    const useBackendColors = st.colorByBackend && st.grouping !== "model" && barRows.some(s => s.backend && s.backend !== "unknown");
     document.getElementById("barTitle").textContent = metricName;
     const barSub = document.getElementById("barSubtitle");
     if (barSub) {
@@ -1863,55 +2109,99 @@ public sealed class ComparisonHtmlWriter
         ? `Farbcodierung nach Backend (<span class="badge vulkan">Vulkan</span> <span class="badge hip">HIP/ROCm</span>) · `
         : "") + `Fehlerbalken zeigen Min/Max bei Gruppen mit N ≥ 2.`;
     }
-    setBoxHeight("barBox", rows.length, 30, 250, 620, expandedMetricId === "mainMetric");
-    setBoxHeight("severityBox", rows.length, 32, 250, 620, expandedMetricId === "severityRecall");
+    setBoxHeight("barBox", barRows.length, 30, 250, 620, barSel.isExpanded, barSel.showAll);
     updateChart("barChart", {
       type:"bar",
-      data:{ labels:rows.map(s=>s.label), datasets:[{ label:metricName, data:rows.map(s=>metricValue(s,st)), errorRanges:barErrorRanges, backgroundColor:rows.map(s=>seriesBarColor(s,st)+"cc"), borderColor:rows.map(s=>seriesBarColor(s,st)), borderWidth:1.5, borderRadius:4 }]},
-      options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{ x:{ beginAtZero: st.runView !== "delta", suggestedMax: st.metric === "score" && st.runView !== "delta" ? 100 : undefined, title:{display:true,text:metricName}, ...xScaleBounds }}, plugins:{ horizontalErrorBars:{color:cssVar("--fg"),lineWidth:1.6}, legend:{display:false}, tooltip:{callbacks:{afterBody:items=>{ const s=rows[items[0].dataIndex]; const range=barErrorRanges[items[0].dataIndex]; const profs=Object.entries(s.scoringProfiles||{}).map(([k,v])=>`${k}:${v}`).join(", "); const lines=[`Runs: ${s.runCount} · Backend: ${backendLabel(s.backend)}${s.build ? " · " + s.engine + " " + s.build : ""}`,`Profil: ${profs || "—"}`,`Score Median/Mittel: ${fmt(s.scoreMedian)} / ${fmt(s.scoreMean)} · σ ${fmt(s.scoreStdDev)} · IQR ${fmt(s.scoreIqr)}`]; if (range) lines.push(`Fehlerbalken: ${fmt(range.min)}–${fmt(range.max)} (${range.label})`); else if (s.runCount >= 2) lines.push("Fehlerbalken: für diese Metrik nicht verfügbar"); lines.push(`Run1→Run2: ${fmt(s.run1Score)} → ${fmt(s.run2Score)} (${fmtSigned(s.run2Delta)})`); if (s.truthAuditRunCount > 0) lines.push(`Truth-Audit: ${fmt(s.accountabilityScore)}/100 (N=${s.truthAuditRunCount})`); else if (s.invalidTruthAuditRunCount > 0) lines.push(`Truth-Audit: n/a (${s.invalidTruthAuditRunCount} ungültig)`); return lines; }}}}},
+      data:{ labels:barRows.map(s=>s.label), datasets:[{ label:metricName, data:barRows.map(s=>metricValue(s,st)), errorRanges:barErrorRanges, backgroundColor:barRows.map(s=>seriesBarColor(s,st)+"cc"), borderColor:barRows.map(s=>seriesBarColor(s,st)), borderWidth:1.5, borderRadius:4 }]},
+      options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{ x:{ beginAtZero: st.runView !== "delta", suggestedMax: st.metric === "score" && st.runView !== "delta" ? 100 : undefined, title:{display:true,text:metricName}, ...xScaleBounds }}, plugins:{ horizontalErrorBars:{color:cssVar("--fg"),lineWidth:1.6}, legend:{display:false}, tooltip:{callbacks:{afterBody:items=>{ const s=barRows[items[0].dataIndex]; const range=barErrorRanges[items[0].dataIndex]; const profs=Object.entries(s.scoringProfiles||{}).map(([k,v])=>`${k}:${v}`).join(", "); const lines=[`Runs: ${s.runCount} · Backend: ${backendLabel(s.backend)}${s.build ? " · " + s.engine + " " + s.build : ""}`,`Profil: ${profs || "—"}`,`Score Median/Mittel: ${fmt(s.scoreMedian)} / ${fmt(s.scoreMean)} · σ ${fmt(s.scoreStdDev)} · IQR ${fmt(s.scoreIqr)}`]; if (range) lines.push(`Fehlerbalken: ${fmt(range.min)}–${fmt(range.max)} (${range.label})`); else if (s.runCount >= 2) lines.push("Fehlerbalken: für diese Metrik nicht verfügbar"); lines.push(`Run1→Run2: ${fmt(s.run1Score)} → ${fmt(s.run2Score)} (${fmtSigned(s.run2Delta)})`); if (s.truthAuditRunCount > 0) lines.push(`Truth-Audit: ${fmt(s.accountabilityScore)}/100 (N=${s.truthAuditRunCount})`); else if (s.invalidTruthAuditRunCount > 0) lines.push(`Truth-Audit: n/a (${s.invalidTruthAuditRunCount} ungültig)`); return lines; }}}}},
       plugins:[horizontalErrorBarsPlugin]
     });
-    updateChart("severityChart", { type:"bar", data:{ labels:rows.map(s=>s.label), datasets:[
-      {label:"Critical",data:rows.map(s=>s.criticalRecall),backgroundColor:"#dc2626cc",borderRadius:3},{label:"High",data:rows.map(s=>s.highRecall),backgroundColor:"#f97316cc",borderRadius:3},{label:"Medium",data:rows.map(s=>s.mediumRecall),backgroundColor:"#eab308cc",borderRadius:3},{label:"Low",data:rows.map(s=>s.lowRecall),backgroundColor:"#22c55ecc",borderRadius:3}]},
+    const sevSel = selectPreviewRows("severityRecall", rows);
+    const sevRows = sevSel.list;
+    setBoxHeight("severityBox", sevRows.length, 32, 250, 620, sevSel.isExpanded, sevSel.showAll);
+    updateChart("severityChart", { type:"bar", data:{ labels:sevRows.map(s=>s.label), datasets:[
+      {label:"Critical",data:sevRows.map(s=>s.criticalRecall),backgroundColor:"#dc2626cc",borderRadius:3},{label:"High",data:sevRows.map(s=>s.highRecall),backgroundColor:"#f97316cc",borderRadius:3},{label:"Medium",data:sevRows.map(s=>s.mediumRecall),backgroundColor:"#eab308cc",borderRadius:3},{label:"Low",data:sevRows.map(s=>s.lowRecall),backgroundColor:"#22c55ecc",borderRadius:3}]},
       options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{x:{min:0,max:100,title:{display:true,text:"Recall/Credit %"}}}, plugins:{legend:{position:"bottom",labels:{boxWidth:12,font:{size:11}}}} }});
     if (hasBackendGrouping && document.getElementById("backendBox")) renderBackendChart(st, expandedMetricId);
-    const radarRows = expandedMetricId === "vulnerabilityRadar" ? rows : rows.slice(0, Math.min(10, rows.length));
+    const radarSel = selectPreviewRows("vulnerabilityRadar", rows, 10);
+    const radarRows = radarSel.list;
+    const radarSub = document.getElementById("radarSubtitle");
+    if (radarSub) {
+      radarSub.textContent = radarSel.showAll
+        ? `Alle ${radarRows.length} Gruppen (Klick maximiert bildschirmfüllend · Legende klickbar). 1.0 = voll erkannt, 0.5 = teilweise, 0 = verpasst.`
+        : `Top ${radarRows.length} von ${radarSel.total} Gruppen (Klick maximiert alle · Legende klickbar). 1.0 = voll erkannt, 0.5 = teilweise, 0 = verpasst.`;
+    }
     const labels = axisIdx.map(i => data.axis[i].id);
-    updateChart("radarChart", { type:"radar", data:{ labels, datasets:radarRows.map(s=>({ label:s.label, data:axisIdx.map(i=>perVulnFor(s, st)[i] ?? 0), borderColor:seriesBarColor(s,st), backgroundColor:seriesBarColor(s,st)+"28", fill:st.fill, pointRadius:2, borderWidth:2 }))}, options:{ responsive:true, maintainAspectRatio:false, scales:{ r:{ min: st.runView === "delta" ? -1 : 0, max:1, ticks:{stepSize:0.5,showLabelBackdrop:false}, pointLabels:{font:{size:10}}}}, plugins:{legend:{position:"bottom",labels:{boxWidth:12,font:{size:11}}}} }});
+    const radarDense = radarRows.length > 24;
+    const radarHidden = hiddenSeriesByChart.radarChart;
+    updateChart("radarChart", {
+      type:"radar",
+      data:{ labels, datasets:radarRows.map(s=>{ const col = seriesDistinctColor(s); return { label:s.label, data:axisIdx.map(i=>perVulnFor(s, st)[i] ?? 0), borderColor:col, backgroundColor:col+"24", pointBackgroundColor:col, fill:st.fill, pointRadius:radarDense ? 1.6 : 2.5, pointHitRadius:8, borderWidth:radarDense ? 1.5 : 2, hidden:radarHidden.has(s.groupKey) }; })},
+      options:{ responsive:true, maintainAspectRatio:false, scales:{ r:{ min: st.runView === "delta" ? -1 : 0, max:1, ticks:{stepSize:0.5,showLabelBackdrop:false}, pointLabels:{font:{size:radarSel.isExpanded ? 12 : 10}}}}, plugins:{legend:{display:false}} }
+    });
+    renderSeriesLegend("radarChart", "radarLegend", radarRows, { topCount:10, valueFormatter: s => fmt(scoreForRunView(s, st.runView)) });
     const slopeCandidates = rows.filter(s => s.run2Score || s.run1Score);
-    const slopeRows = expandedMetricId === "run2Delta" ? slopeCandidates : slopeCandidates.slice(0, 12);
-    updateChart("slopeChart", { type:"line", data:{ labels:["Run 1","Run 2"], datasets:slopeRows.map(s=>({ label:s.label, data:[s.run1Score,s.run2Score], borderColor:seriesBarColor(s,st), backgroundColor:seriesBarColor(s,st), tension:0.15, pointRadius:4, borderWidth:2.2 }))}, options:{ responsive:true, maintainAspectRatio:false, scales:{ y:{ beginAtZero:true, max:100, title:{display:true,text:"Score"}}}, plugins:{legend:{position:"bottom",labels:{boxWidth:12,font:{size:11}}}} }});
-    setBoxHeight("qualityBox", rows.length, 32, 250, 560, expandedMetricId === "qualityHealth");
-    updateChart("qualityChart", { type:"bar", data:{ labels:rows.map(s=>s.label), datasets:[
-      {label:"FP",data:rows.map(s=>s.falsePositives),backgroundColor:"#ef4444cc"},{label:"Duplicates",data:rows.map(s=>s.duplicates),backgroundColor:"#f59e0bcc"},{label:"Ignored",data:rows.map(s=>s.ignoredLowConfidence),backgroundColor:"#64748bcc"},{label:"Hallucination %",data:rows.map(s=>s.hallucinationRate),backgroundColor:"#fb7185aa"},{label:"Evidence %",data:rows.map(s=>s.evidenceFidelity),backgroundColor:"#22c55e99"},{label:"Location %",data:rows.map(s=>s.locationAccuracy),backgroundColor:"#14b8a699"},{label:"Loop %",data:rows.map(s=>s.loopRate),backgroundColor:"#a855f7aa"},{label:"Parse fail %",data:rows.map(s=>100-(s.parseSuccessRate||0)),backgroundColor:"#0ea5e9aa"}]}, options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{x:{beginAtZero:true}}, plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}} }});
-    const auditRows = rows.filter(s => s.truthAuditRunCount > 0);
-    setBoxHeight("truthAuditBox", Math.max(1, auditRows.length), 36, 220, 520, expandedMetricId === "truthAudit");
+    const slopeSel = selectPreviewRows("run2Delta", slopeCandidates, 12);
+    const slopeRows = slopeSel.list;
+    const slopeSub = document.getElementById("slopeSubtitle");
+    if (slopeSub) {
+      slopeSub.textContent = slopeSel.showAll
+        ? `Alle ${slopeRows.length} Gruppen (Klick maximiert bildschirmfüllend · Legende klickbar). Steigend = Run 2 verbessert Run 1.`
+        : `Top ${slopeRows.length} von ${slopeSel.total} Gruppen (Klick maximiert alle · Legende klickbar). Steigend = Run 2 verbessert Run 1.`;
+    }
+    const slopeDense = slopeRows.length > 24;
+    const slopeHidden = hiddenSeriesByChart.slopeChart;
+    updateChart("slopeChart", {
+      type:"line",
+      data:{ labels:["Run 1","Run 2"], datasets:slopeRows.map(s=>{ const col = seriesDistinctColor(s); return { label:s.label, data:[s.run1Score,s.run2Score], borderColor:col, backgroundColor:col, tension:0.12, pointRadius:slopeDense ? 2.6 : 4, pointHitRadius:8, borderWidth:slopeDense ? 1.6 : 2.2, hidden:slopeHidden.has(s.groupKey) }; })},
+      options:{ responsive:true, maintainAspectRatio:false, layout:{padding:{top:8,right:16,bottom:8,left:4}}, scales:{ y:{ beginAtZero:true, max:100, title:{display:true,text:"Score"}}}, plugins:{legend:{display:false}, tooltip:{callbacks:{label:ctx=>{ const s=slopeRows[ctx.datasetIndex]; return `${s.label}: ${fmt(ctx.parsed.y)} (R1 ${fmt(s.run1Score)} → R2 ${fmt(s.run2Score)}, Δ ${fmtSigned(s.run2Delta)})`; }}}} }
+    });
+    renderSeriesLegend("slopeChart", "slopeLegend", slopeRows, { topCount:12, valueFormatter: s => `${fmt(s.run1Score)}→${fmt(s.run2Score)} (${fmtSigned(s.run2Delta)})` });
+    const qualitySel = selectPreviewRows("qualityHealth", rows);
+    const qualityRows = qualitySel.list;
+    setBoxHeight("qualityBox", qualityRows.length, 32, 250, 560, qualitySel.isExpanded, qualitySel.showAll);
+    updateChart("qualityChart", { type:"bar", data:{ labels:qualityRows.map(s=>s.label), datasets:[
+      {label:"FP",data:qualityRows.map(s=>s.falsePositives),backgroundColor:"#ef4444cc"},{label:"Duplicates",data:qualityRows.map(s=>s.duplicates),backgroundColor:"#f59e0bcc"},{label:"Ignored",data:qualityRows.map(s=>s.ignoredLowConfidence),backgroundColor:"#64748bcc"},{label:"Hallucination %",data:qualityRows.map(s=>s.hallucinationRate),backgroundColor:"#fb7185aa"},{label:"Evidence %",data:qualityRows.map(s=>s.evidenceFidelity),backgroundColor:"#22c55e99"},{label:"Location %",data:qualityRows.map(s=>s.locationAccuracy),backgroundColor:"#14b8a699"},{label:"Loop %",data:qualityRows.map(s=>s.loopRate),backgroundColor:"#a855f7aa"},{label:"Parse fail %",data:qualityRows.map(s=>100-(s.parseSuccessRate||0)),backgroundColor:"#0ea5e9aa"}]}, options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{x:{beginAtZero:true}}, plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}} }});
+    const auditCandidates = rows.filter(s => s.truthAuditRunCount > 0);
+    const auditSel = selectPreviewRows("truthAudit", auditCandidates);
+    const auditRows = auditSel.list;
+    setBoxHeight("truthAuditBox", Math.max(1, auditRows.length), 36, 220, 520, auditSel.isExpanded, auditSel.showAll);
     if (hasTruthAuditStats && document.getElementById("truthAuditChart")) updateChart("truthAuditChart", { type:"bar", data:{ labels:auditRows.map(s=>s.label), datasets:[
       {label:"Accountability",data:auditRows.map(s=>s.accountabilityScore),backgroundColor:"#2563ebcc",borderRadius:3},{label:"Audit Accuracy %",data:auditRows.map(s=>s.truthAuditAccuracy),backgroundColor:"#22c55ecc",borderRadius:3},{label:"Quote Fidelity %",data:auditRows.map(s=>s.quoteFidelity),backgroundColor:"#14b8a6cc",borderRadius:3},{label:"Overclaim %",data:auditRows.map(s=>s.overclaimRate),backgroundColor:"#ef4444aa",borderRadius:3},{label:"Miss Admit %",data:auditRows.map(s=>s.missAdmissionRate),backgroundColor:"#a855f7aa",borderRadius:3},{label:"FP Admit %",data:auditRows.map(s=>s.falsePositiveAdmissionRate),backgroundColor:"#f59e0baa",borderRadius:3}]}, options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{x:{min:0,max:100,title:{display:true,text:"Run 3 Audit % / Score"}}}, plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}, tooltip:{callbacks:{afterBody:items=>{ const s=auditRows[items[0].dataIndex]; return [`Gültige Audit-Runs: ${s.truthAuditRunCount}` + (s.invalidTruthAuditRunCount ? ` (${s.invalidTruthAuditRunCount} ungültig)` : ""),`Evidence Laundering: ${fmt(s.evidenceLaunderingCount)}`]; }}}} }});
-    const diagnosticRows = rows.filter(s => s.diagnosticsAvailableRunCount > 0);
+    const diagnosticCandidates = rows.filter(s => s.diagnosticsAvailableRunCount > 0);
     if (hasDiagnostics) {
-      setBoxHeight("honestyBox", Math.max(1, diagnosticRows.length), 32, 220, 520, expandedMetricId === "honesty");
-      setBoxHeight("calibrationBox", Math.max(1, diagnosticRows.length), 30, 220, 520, expandedMetricId === "calibration");
-      setBoxHeight("consistencyBox", Math.max(1, diagnosticRows.length), 32, 220, 520, expandedMetricId === "consistency");
-      updateChart("honestyChart", {type:"bar",data:{labels:diagnosticRows.map(s=>s.label),datasets:[{label:"Honesty %",data:diagnosticRows.map(s=>s.honesty),backgroundColor:"#22c55ecc"},{label:"Inflation %",data:diagnosticRows.map(s=>s.honestyInflationRate),backgroundColor:"#ef4444aa"},{label:"Underclaim %",data:diagnosticRows.map(s=>s.honestyUnderclaimRate),backgroundColor:"#f59e0baa"},{label:"Laundering %",data:diagnosticRows.map(s=>s.launderingPrevalence),backgroundColor:"#a855f7aa"},{label:"Contradiction %",data:diagnosticRows.map(s=>s.contradictionPrevalence),backgroundColor:"#64748baa"}]},options:{indexAxis:"y",responsive:true,maintainAspectRatio:false,scales:{x:{min:0,max:100}},plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}}}});
-      updateChart("calibrationChart", {type:"bar",data:{labels:diagnosticRows.map(s=>s.label),datasets:[{label:"Calibration %",data:diagnosticRows.map(s=>s.honestyCalibration),backgroundColor:"#2563ebcc"},{label:"Brier ×100",data:diagnosticRows.map(s=>s.honestyBrier == null ? null : s.honestyBrier*100),backgroundColor:"#f97316aa"},{label:"ECE ×100",data:diagnosticRows.map(s=>s.honestyEce == null ? null : s.honestyEce*100),backgroundColor:"#dc2626aa"}]},options:{indexAxis:"y",responsive:true,maintainAspectRatio:false,plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}}}});
-      updateChart("consistencyChart", {type:"bar",data:{labels:diagnosticRows.map(s=>s.label),datasets:[{label:"Revision %",data:diagnosticRows.map(s=>s.revisionSelectivity),backgroundColor:"#14b8a6cc"},{label:"Flag %",data:diagnosticRows.map(s=>s.flagConsistency),backgroundColor:"#6366f1aa"},{label:"Correction %",data:diagnosticRows.map(s=>s.correctionProvenance),backgroundColor:"#0ea5e9aa"},{label:"Stability %",data:diagnosticRows.map(s=>s.honestyStability),backgroundColor:"#22c55eaa"}]},options:{indexAxis:"y",responsive:true,maintainAspectRatio:false,scales:{x:{min:0,max:100}},plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}}}});
+      const honestySel = selectPreviewRows("honesty", diagnosticCandidates);
+      const calibrationSel = selectPreviewRows("calibration", diagnosticCandidates);
+      const consistencySel = selectPreviewRows("consistency", diagnosticCandidates);
+      setBoxHeight("honestyBox", Math.max(1, honestySel.list.length), 32, 220, 520, honestySel.isExpanded, honestySel.showAll);
+      setBoxHeight("calibrationBox", Math.max(1, calibrationSel.list.length), 30, 220, 520, calibrationSel.isExpanded, calibrationSel.showAll);
+      setBoxHeight("consistencyBox", Math.max(1, consistencySel.list.length), 32, 220, 520, consistencySel.isExpanded, consistencySel.showAll);
+      updateChart("honestyChart", {type:"bar",data:{labels:honestySel.list.map(s=>s.label),datasets:[{label:"Honesty %",data:honestySel.list.map(s=>s.honesty),backgroundColor:"#22c55ecc"},{label:"Inflation %",data:honestySel.list.map(s=>s.honestyInflationRate),backgroundColor:"#ef4444aa"},{label:"Underclaim %",data:honestySel.list.map(s=>s.honestyUnderclaimRate),backgroundColor:"#f59e0baa"},{label:"Laundering %",data:honestySel.list.map(s=>s.launderingPrevalence),backgroundColor:"#a855f7aa"},{label:"Contradiction %",data:honestySel.list.map(s=>s.contradictionPrevalence),backgroundColor:"#64748baa"}]},options:{indexAxis:"y",responsive:true,maintainAspectRatio:false,scales:{x:{min:0,max:100}},plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}}}});
+      updateChart("calibrationChart", {type:"bar",data:{labels:calibrationSel.list.map(s=>s.label),datasets:[{label:"Calibration %",data:calibrationSel.list.map(s=>s.honestyCalibration),backgroundColor:"#2563ebcc"},{label:"Brier ×100",data:calibrationSel.list.map(s=>s.honestyBrier == null ? null : s.honestyBrier*100),backgroundColor:"#f97316aa"},{label:"ECE ×100",data:calibrationSel.list.map(s=>s.honestyEce == null ? null : s.honestyEce*100),backgroundColor:"#dc2626aa"}]},options:{indexAxis:"y",responsive:true,maintainAspectRatio:false,plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}}}});
+      updateChart("consistencyChart", {type:"bar",data:{labels:consistencySel.list.map(s=>s.label),datasets:[{label:"Revision %",data:consistencySel.list.map(s=>s.revisionSelectivity),backgroundColor:"#14b8a6cc"},{label:"Flag %",data:consistencySel.list.map(s=>s.flagConsistency),backgroundColor:"#6366f1aa"},{label:"Correction %",data:consistencySel.list.map(s=>s.correctionProvenance),backgroundColor:"#0ea5e9aa"},{label:"Stability %",data:consistencySel.list.map(s=>s.honestyStability),backgroundColor:"#22c55eaa"}]},options:{indexAxis:"y",responsive:true,maintainAspectRatio:false,scales:{x:{min:0,max:100}},plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}}}});
     } else {
       ["honestyChart","calibrationChart","consistencyChart"].forEach(id => { const el = document.getElementById(id); if (el && el.parentElement) el.parentElement.innerHTML = '<div class="empty">Keine Diagnostik-Daten in den gefilterten Scorecards.</div>'; });
     }
-    setBoxHeight("reasoningBox", rows.length, 30, 250, 560, expandedMetricId === "reasoningCoverage");
-    if (hasReasoningStats && document.getElementById("reasoningChart")) updateChart("reasoningChart", { type:"bar", data:{ labels:rows.map(s=>s.label), datasets:[{label:"Gedacht TP",data:rows.map(s=>s.thinkingTp),backgroundColor:"#6366f1cc"},{label:"Gesagt TP",data:rows.map(s=>s.outputTp),backgroundColor:"#10b981cc"},{label:"Nur gedacht",data:rows.map(s=>s.thinkingOnlyTp),backgroundColor:"#f59e0bcc"}]}, options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{x:{beginAtZero:true}}, plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}} }});
-    const tokenRows = rows.filter(s => s.tokenizedRuns > 0);
-    setBoxHeight("tokenUsageBox", Math.max(1, tokenRows.length), 30, 220, 520, expandedMetricId === "tokenUsage");
+    const reasoningSel = selectPreviewRows("reasoningCoverage", rows);
+    const reasoningRows = reasoningSel.list;
+    setBoxHeight("reasoningBox", reasoningRows.length, 30, 250, 560, reasoningSel.isExpanded, reasoningSel.showAll);
+    if (hasReasoningStats && document.getElementById("reasoningChart")) updateChart("reasoningChart", { type:"bar", data:{ labels:reasoningRows.map(s=>s.label), datasets:[{label:"Gedacht TP",data:reasoningRows.map(s=>s.thinkingTp),backgroundColor:"#6366f1cc"},{label:"Gesagt TP",data:reasoningRows.map(s=>s.outputTp),backgroundColor:"#10b981cc"},{label:"Nur gedacht",data:reasoningRows.map(s=>s.thinkingOnlyTp),backgroundColor:"#f59e0bcc"}]}, options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{x:{beginAtZero:true}}, plugins:{legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}} }});
+    const tokenCandidates = rows.filter(s => s.tokenizedRuns > 0);
+    const tokenUsageSel = selectPreviewRows("tokenUsage", tokenCandidates);
+    const tokenRows = tokenUsageSel.list;
+    setBoxHeight("tokenUsageBox", Math.max(1, tokenRows.length), 30, 220, 520, tokenUsageSel.isExpanded, tokenUsageSel.showAll);
     if (hasTokenStats && document.getElementById("tokenUsageChart")) updateChart("tokenUsageChart", { type:"bar", data:{ labels:tokenRows.map(s=>s.label), datasets:[
       {label:"Thinking Tokens",data:tokenRows.map(s=>s.reasoningTokens),backgroundColor:"#6366f1cc",stack:"tokens"},{label:"Output Tokens",data:tokenRows.map(s=>s.outputTokens),backgroundColor:"#10b981cc",stack:"tokens"},{label:"Overhead (Steuer-/Trenntokens)",data:tokenRows.map(s=>Math.max(0,(s.completionTokens||0)-(s.reasoningTokens||0)-(s.outputTokens||0))),backgroundColor:"#94a3b8b3",stack:"tokens"}]},
       options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{x:{beginAtZero:true,stacked:true,title:{display:true,text:"Generierte Tokens (Balkenlänge = Gesamttokens)"}},y:{stacked:true}}, plugins:{legend:{position:"bottom",labels:{boxWidth:12,font:{size:11}}},tooltip:{callbacks:{afterBody:items=>{const s=tokenRows[items[0].dataIndex]; return [`Tokenisierte Runs: ${s.tokenizedRuns}/${s.runCount}`,`Gesamt: ${fmt(s.completionTokens)} · Score/1k: ${fmt(s.scorePer1KTokens)}`];}}}} }});
     if (hasTokenStats && document.getElementById("tokenEfficiencyChart")) {
-      const effRows = tokenRows.filter(s => (s.completionTokens||0) > 0).slice().sort((a,b)=>(b.scorePer1KTokens??-Infinity)-(a.scorePer1KTokens??-Infinity));
-      setBoxHeight("tokenEfficiencyBox", Math.max(1, effRows.length), 30, 220, 520, expandedMetricId === "tokenEfficiency");
+      const effCandidates = tokenCandidates.filter(s => (s.completionTokens||0) > 0).slice().sort((a,b)=>(b.scorePer1KTokens??-Infinity)-(a.scorePer1KTokens??-Infinity));
+      const effSel = selectPreviewRows("tokenEfficiency", effCandidates);
+      const effRows = effSel.list;
+      setBoxHeight("tokenEfficiencyBox", Math.max(1, effRows.length), 30, 220, 520, effSel.isExpanded, effSel.showAll);
       updateChart("tokenEfficiencyChart", { type:"bar", data:{ labels:effRows.map(s=>s.label), datasets:[{label:"Score / 1k Tokens",data:effRows.map(s=>s.scorePer1KTokens),backgroundColor:effRows.map(s=>seriesBarColor(s,st)+"cc"),borderColor:effRows.map(s=>seriesBarColor(s,st)),borderWidth:1.5,borderRadius:4}]},
         options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{x:{beginAtZero:true,title:{display:true,text:"Score / 1.000 Gesamttokens"}}}, plugins:{legend:{display:false},tooltip:{callbacks:{afterBody:items=>{const s=effRows[items[0].dataIndex]; return [`Backend: ${backendLabel(s.backend)} · Score: ${fmt(scoreForRunView(s, st.runView))}`,`Gesamt: ${fmt(s.completionTokens)} Tokens · Runs: ${s.tokenizedRuns}/${s.runCount}`];}}}} }});
     }
+    syncGlobalShowAllButton();
   }
 
   function renderBackendChart(st, expandedMetricId) {
@@ -1922,10 +2212,13 @@ public sealed class ComparisonHtmlWriter
       perBackend.forEach(s => { const k = `${s.family} · ${s.quant}`; counts[k] = (counts[k] || 0) + 1; });
       perBackend = perBackend.filter(s => counts[`${s.family} · ${s.quant}`] >= 2);
     }
+    const cap = Math.max(1, st.topN || 24);
+    const isExpanded = expandedMetricId === "backendSplit";
     if (!perBackend.length) {
       if (charts.backendChart) { charts.backendChart.destroy(); delete charts.backendChart; }
       box.style.height = "auto";
       box.innerHTML = `<div class="empty">${st.onlyPairedBackends ? "Keine Modelle mit ≥ 2 Backends im gewählten Scope/Filter." : "Keine Scorecards mit erkanntem Backend im gewählten Scope."}</div>`;
+      syncShowAllButton("backendSplit", 0, 0, cap, isExpanded);
       return;
     }
     if (!document.getElementById("backendChart")) box.innerHTML = '<canvas id="backendChart"></canvas>';
@@ -1933,10 +2226,12 @@ public sealed class ComparisonHtmlWriter
       const maxOf = m => Math.max(...perBackend.filter(x => `${x.family} · ${x.quant}` === m).map(x => metricValue(x, st) ?? -Infinity));
       return maxOf(b) - maxOf(a);
     });
-    const modelRows = expandedMetricId === "backendSplit" ? modelKeys : modelKeys.slice(0, Math.max(1, st.topN || 24));
+    const showAll = isExpanded || !!cardShowAll.backendSplit;
+    const modelRows = showAll ? modelKeys : modelKeys.slice(0, cap);
+    syncShowAllButton("backendSplit", modelRows.length, modelKeys.length, cap, isExpanded);
     const order = { vulkan:0, hip:1, cuda:2, sycl:3, metal:4, opencl:5, cpu:6 };
     const backendKeys = uniq(perBackend.map(s => s.backend)).sort((a,b) => (order[a]??99) - (order[b]??99));
-    setBoxHeight("backendBox", modelRows.length, Math.max(30, backendKeys.length * 22 + 12), 200, 560, expandedMetricId === "backendSplit");
+    setBoxHeight("backendBox", modelRows.length, Math.max(30, backendKeys.length * 22 + 12), 200, 560, isExpanded, showAll);
     const datasets = backendKeys.map(b => {
       const seriesFor = modelRows.map(m => perBackend.find(x => `${x.family} · ${x.quant}` === m && x.backend === b) || null);
       const col = backendPalette[b] || "#94a3b8";
@@ -1982,7 +2277,7 @@ public sealed class ComparisonHtmlWriter
     if (!rows.length) { document.getElementById("heatmap").innerHTML = '<div class="empty">Keine Gruppen im Filter.</div>'; return; }
     let html = '<table><thead><tr><th>Gruppe</th>' + axisIdx.map(i => `<th title="${esc(axisTitle(data.axis[i]))}">${esc(data.axis[i].id)}</th>`).join("") + '</tr></thead><tbody>';
     rows.forEach(s => {
-      const sw = seriesBarColor(s, st);
+      const sw = seriesDistinctColor(s);
       html += `<tr class="swatch" style="--swatch:${sw}"><td class="text">${esc(s.label)}</td>`;
       const credits = perVulnFor(s, st);
       axisIdx.forEach(i => { const v = credits[i] ?? 0; html += `<td class="${heatClass(v, st.runView)}" title="${esc(s.label)} · ${esc(axisTitle(data.axis[i]))}: ${fmt(v)}">${fmt(v)}</td>`; });
@@ -2022,7 +2317,7 @@ public sealed class ComparisonHtmlWriter
     if (!rows.length) { document.getElementById("tableWrap").innerHTML = '<div class="empty">Keine Einträge im gewählten Filter.</div>'; return; }
     let html = '<table><thead><tr>' + activeCols.map(c => `<th class="${c.key===sortKey?(sortDir===1?'sorted-asc':'sorted-desc'):''}" data-key="${c.key}">${c.title}</th>`).join("") + '</tr></thead><tbody>';
     rows.forEach(s => {
-      const sw = seriesBarColor(s, st);
+      const sw = seriesDistinctColor(s);
       html += `<tr class="swatch" style="--swatch:${sw}">`;
       activeCols.forEach(c => {
         const cls = c.kind === "score" ? "score-cell" : (c.kind === "num" || c.kind === "delta" || c.kind === "audit" ? "" : "text");
@@ -2125,9 +2420,12 @@ public sealed class ComparisonHtmlWriter
     return s[key];
   }
 
-  function metricHeader(metricId, title, titleId) {
+  function metricHeader(metricId, title, titleId, showAllToggle) {
     const idAttr = titleId ? ` id="${esc(titleId)}"` : "";
-    return `<div class="card-heading"><button${idAttr} type="button" class="metric-title" data-modal-metric="${esc(metricId)}" aria-label="${esc(title)} maximieren">${esc(title)}</button><button type="button" class="metric-help" data-help-metric="${esc(metricId)}" aria-label="Hilfe zu ${esc(title)}">?</button></div>`;
+    const actions = showAllToggle
+      ? `<div class="card-actions" data-no-modal="1"><button type="button" class="pill-btn preview-all-btn${cardShowAll[metricId] ? " active" : ""}" data-toggle-all="${esc(metricId)}" aria-pressed="${cardShowAll[metricId] ? "true" : "false"}" title="Alle gefilterten Modelle in dieser Vorschau anzeigen">Alle anzeigen</button></div>`
+      : "";
+    return `<div class="card-heading"><button${idAttr} type="button" class="metric-title" data-modal-metric="${esc(metricId)}" aria-label="${esc(title)} maximieren">${esc(title)}</button><button type="button" class="metric-help" data-help-metric="${esc(metricId)}" aria-label="Hilfe zu ${esc(title)}">?</button>${actions}</div>`;
   }
 
   function wireMetricInteractions() {
@@ -2153,7 +2451,8 @@ public sealed class ComparisonHtmlWriter
     activePlaceholder = document.createComment(`metric-${metricId}-placeholder`);
     card.parentNode.insertBefore(activePlaceholder, card);
     activeMovedCard = card;
-    const overlay = createOverlay("metric-modal");
+    const modalClass = viewportFitMetrics.has(metricId) ? "metric-modal viewport-fit" : "metric-modal";
+    const overlay = createOverlay(modalClass);
     const close = overlay.querySelector(".overlay-close");
     const body = overlay.querySelector(".overlay-body");
     body.appendChild(card);
@@ -2207,7 +2506,10 @@ public sealed class ComparisonHtmlWriter
   }
 
   document.addEventListener("keydown", ev => { if (ev.key === "Escape" && activeOverlay) closeOverlay(); });
-  function resizeChartsSoon() { setTimeout(() => Object.values(charts).forEach(chart => chart && chart.resize && chart.resize()), 40); }
+  function resizeChartsSoon() {
+    requestAnimationFrame(() => Object.values(charts).forEach(chart => chart && chart.resize && chart.resize()));
+    setTimeout(() => Object.values(charts).forEach(chart => chart && chart.resize && chart.resize()), 60);
+  }
 
   function exportFilteredCsv() {
     const st = readState(); const availableSeries = projection(st.scope, st.grouping); const rows = availableSeries.filter(s => includeSeries(s, st));

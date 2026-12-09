@@ -382,9 +382,9 @@ internal static partial class TestRunner
             Assert(html.Contains("heatmap", StringComparison.Ordinal), "html should include the vulnerability heatmap");
             Assert(html.Contains("openMetricModal", StringComparison.Ordinal), "html should include maximizable metric-card modal code");
             Assert(html.Contains("card.addEventListener(\"click\"", StringComparison.Ordinal), "metric cards should maximize when clicking inside the tile");
-            Assert(html.Contains("const chartRows = expandedMetricId ? rows : rows.slice", StringComparison.Ordinal), "maximized metric cards should render every filtered model while overview cards keep the Top-N limit");
-            Assert(html.Contains("expandedMetricId === \"vulnerabilityRadar\" ? rows", StringComparison.Ordinal), "maximized radar should not keep its compact-view model cap");
-            Assert(html.Contains("expandedMetricId === \"run2Delta\" ? slopeCandidates", StringComparison.Ordinal), "maximized Run 1 to Run 2 chart should not keep its compact-view model cap");
+            Assert(html.Contains("const showAll = isExpanded || !!cardShowAll[metricId];", StringComparison.Ordinal), "maximized metric cards and show-all preview toggles should render every filtered model while compact cards keep the Top-N limit");
+            Assert(html.Contains("selectPreviewRows(\"vulnerabilityRadar\", rows, 10)", StringComparison.Ordinal), "radar chart should use unified preview/modal row selection with all models by default");
+            Assert(html.Contains("selectPreviewRows(\"run2Delta\", slopeCandidates, 12)", StringComparison.Ordinal), "Run 1 to Run 2 chart should use unified preview/modal row selection with all models by default");
             Assert(html.Contains("openHelpPopover", StringComparison.Ordinal), "html should include metric help popover code");
             Assert(html.Contains("aria-modal=\"true\"", StringComparison.Ordinal), "metric overlays should expose ARIA modal attributes");
             Assert(html.Contains("data-help-metric", StringComparison.Ordinal), "metric headings should include help buttons");
@@ -1053,6 +1053,114 @@ internal static partial class TestRunner
                 OutputFalsePositives = fp
             }
             : new ReasoningDisclosureDiagnostics();
+
+    private static void V085ComparisonHtmlHeatmapColorsModalsAndShowAll()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"supercalc-v085-html-{Guid.NewGuid():N}");
+        try
+        {
+            var store = new ArchiveStore(Path.Combine(tempRoot, "archive"));
+            var models = new[]
+            {
+                ("Qwen3.8-Flash-Next-UD-Q2_K_XL.gguf", "vulkan", 74.0, 78.0),
+                ("Qwen3.8-27B-UD-Q6_K_XL.gguf", "vulkan", 70.0, 72.0),
+                ("Qwen3.8-27B-UD-Q6_K_XL.gguf", "hip", 66.0, 69.0),
+                ("Qwen4-35B-A3B-IQ3_S.gguf", "vulkan", 63.0, 67.0),
+                ("Llama-3.3-70B-Instruct-Q4_K_XL.gguf", "hip", 58.0, 61.0)
+            };
+
+            foreach (var (model, backend, run1Score, run2Score) in models)
+            {
+                var baseRun = FakeResult(model, run1Score, fullTp: 3, partialTp: 1, fp: 0, missed: 0, includeReasoning: true);
+                var run = new BenchmarkRunResult
+                {
+                    BenchmarkId = baseRun.BenchmarkId,
+                    BenchmarkProfile = baseRun.BenchmarkProfile,
+                    ToolVersion = "0.8.5",
+                    Model = baseRun.Model,
+                    StartedAt = baseRun.StartedAt,
+                    CompletedAt = baseRun.CompletedAt,
+                    MaxTokens = baseRun.MaxTokens,
+                    TimeoutSeconds = baseRun.TimeoutSeconds,
+                    Seed = baseRun.Seed,
+                    SourceFile = baseRun.SourceFile,
+                    SourceSha256 = baseRun.SourceSha256,
+                    ExpectedSourceSha256 = baseRun.ExpectedSourceSha256,
+                    SourceHashMatches = true,
+                    Run1 = baseRun.Run1,
+                    Run2 = new BenchmarkRunArtifacts
+                    {
+                        RunName = "Run 2",
+                        StartedAt = baseRun.StartedAt,
+                        CompletedAt = baseRun.CompletedAt,
+                        PromptTokens = 12_000,
+                        ResponseTokens = 1_000,
+                        ReasoningTokens = 500,
+                        CompletionTokens = 1_502,
+                        Score = FakeScore("Run 2", run2Score, fullTp: 3, partialTp: 1, fp: 0, missed: 0)
+                    },
+                    Runtime = new ServerRuntimeInfo
+                    {
+                        Engine = "llama.cpp",
+                        Backend = backend,
+                        EngineVersion = $"b13075_{backend}",
+                        RuntimeLabel = $"b13075_{backend}_llama.cpp"
+                    }
+                };
+                store.Save(run, Path.Combine(tempRoot, "runs", $"{model}_{backend}"));
+            }
+
+            var groups = store.LoadGroups();
+            var report = ComparisonReport.Build(groups, "supercalc-v3", grouping: ComparisonGrouping.ModelQuantBackend);
+            var html = new ComparisonHtmlWriter { Groups = groups, PreferBackendGrouping = true }.BuildHtml(report);
+
+            // 1. Heatmap CSS must beat tbody tr:nth-child(even) td so every row is colored.
+            Assert(html.Contains(".heatmap tbody tr:nth-child(even) td.heat-100", StringComparison.Ordinal)
+                   && html.Contains(".heatmap tbody tr:nth-child(even) td.heat-50", StringComparison.Ordinal)
+                   && html.Contains(".heatmap tbody tr:nth-child(even) td.heat-0", StringComparison.Ordinal)
+                   && html.Contains(".heatmap tbody tr:nth-child(even) td.heat-neg", StringComparison.Ordinal)
+                   && html.Contains(".heatmap tbody tr:nth-child(even) td.heat-pos", StringComparison.Ordinal),
+                "heatmap score cell classes must override even-row zebra striping on every row");
+
+            // 2. Radar & Self-Validation must use distinct per-series colors rather than collapsing all Vulkan models to identical blue.
+            Assert(html.Contains("seriesDistinctColor(s)", StringComparison.Ordinal),
+                "multi-series charts and swatches must use distinct per-series colors");
+            Assert(!html.Contains("borderColor:seriesBarColor(s,st)", StringComparison.Ordinal),
+                "radar and slope charts must not collapse all same-backend models onto one backend bar color");
+
+            const string open = "<script id=\"data\" type=\"application/json\">";
+            var start = html.IndexOf(open, StringComparison.Ordinal) + open.Length;
+            var end = html.IndexOf("</script>", start, StringComparison.Ordinal);
+            using var doc = JsonDocument.Parse(html[start..end].Trim());
+            var backendSeries = ExpandTabularPayload(doc.RootElement, "seriesKeys", "seriesRows")
+                .Where(item => item["scope"].GetString() == "current" && item["grouping"].GetString() == "backend")
+                .ToList();
+            Assert(backendSeries.Count == 5, $"expected 5 backend-grouped series, got {backendSeries.Count}");
+            var distinctPayloadColors = backendSeries.Select(item => item["color"].GetString()).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            Assert(distinctPayloadColors == backendSeries.Count,
+                $"every distinct series in the payload must receive a distinct color ({distinctPayloadColors}/{backendSeries.Count})");
+
+            // 3. Maximized Radar & Self-Validation modals must fit inside the viewport with custom scrollable legends (no row-scaled height overflow).
+            Assert(html.Contains("const viewportFitMetrics = new Set([\"vulnerabilityRadar\", \"run2Delta\"]);", StringComparison.Ordinal)
+                   && html.Contains(".overlay-dialog.metric-modal.viewport-fit", StringComparison.Ordinal)
+                   && html.Contains("renderSeriesLegend(\"radarChart\", \"radarLegend\"", StringComparison.Ordinal)
+                   && html.Contains("renderSeriesLegend(\"slopeChart\", \"slopeLegend\"", StringComparison.Ordinal),
+                "radar and self-validation modals must use viewport-fit layout with dedicated interactive legends");
+            Assert(!html.Contains("expandedChartBox.style.height = `${Math.max(580, rows.length * 32 + 160)}px`", StringComparison.Ordinal),
+                "modals must not apply blanket row-count height scaling to radar or self-validation charts");
+
+            // 4. Radar & Self-Validation default to showing all filtered models, and all preview cards expose per-card + global show-all toggles.
+            Assert(html.Contains("const defaultShowAllMetrics = new Set([\"vulnerabilityRadar\", \"run2Delta\"]);", StringComparison.Ordinal),
+                "Schwachstellennetz and Self-Validation previews must default to showing all filtered models");
+            Assert(html.Contains("id=\"showAllPreviewsBtn\"", StringComparison.Ordinal)
+                   && html.Contains("data-toggle-all=", StringComparison.Ordinal),
+                "dashboard must expose both a global show-all toggle and per-card show-all toggles");
+        }
+        finally
+        {
+            TryDeleteDirectory(tempRoot);
+        }
+    }
 
     private static void TryDeleteDirectory(string path)
     {
