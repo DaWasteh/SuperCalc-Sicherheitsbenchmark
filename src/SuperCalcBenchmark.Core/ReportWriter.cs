@@ -266,6 +266,11 @@ public sealed class ReportWriter
                 ? "- Server sampler defaults: `not reported` (the benchmark never sends sampler settings)"
                 : $"- Server sampler defaults: `{EscapePipe(runtime.SamplerSettings)}` (the benchmark never overrides them)");
 
+            if (runtime.FormatSafeEnvironmentOverrides(includeDeviceSelectors: true) is { Length: > 0 } envOverrides)
+            {
+                builder.AppendLine($"- Server environment overrides: `{EscapePipe(envOverrides)}`");
+            }
+
             if (!string.IsNullOrWhiteSpace(runtime.AutoTunerVersion) || !string.IsNullOrWhiteSpace(runtime.AutoTunerRuntimeId))
             {
                 builder.AppendLine($"- AutoTuner: version `{runtime.AutoTunerVersion ?? "?"}`, model `{runtime.AutoTunerModelId ?? "?"}`, runtime `{runtime.AutoTunerRuntimeId ?? "?"}`");

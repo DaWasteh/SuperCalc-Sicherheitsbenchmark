@@ -71,7 +71,7 @@ public partial class MainWindow
         AutoTunerStatusTextBlock.Text = $"Verbinde mit {connection.BaseUrl} ...";
         try
         {
-            using var client = new AutoTunerClient(connection, timeout: TimeSpan.FromSeconds(60));
+            using var client = new AutoTunerClient(connection, timeout: TimeSpan.FromSeconds(180));
             var health = await client.GetHealthAsync();
             var models = await client.GetModelsAsync();
             var runtimes = await client.GetRuntimesAsync();
@@ -111,7 +111,14 @@ public partial class MainWindow
             StartCampaignButton.IsEnabled = _campaignModels.Count > 0 && _campaignRunner is null;
             UpdateCampaignPlanText();
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException ex)
+        {
+            // HttpClient.Timeout throws TaskCanceledException (which inherits OperationCanceledException).
+            // Never let it escape an async void WPF event handler, or the entire process terminates.
+            AutoTunerStatusTextBlock.Text = "Verbindung fehlgeschlagen (Timeout): " + ex.Message;
+            AppendLog("FEHLER AutoTuner (Timeout): " + ex.Message);
+        }
+        catch (Exception ex)
         {
             // Includes JSON contract mismatches: an async void handler must never let an
             // exception escape, otherwise the whole app would terminate.

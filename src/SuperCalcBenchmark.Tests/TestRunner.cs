@@ -16,6 +16,7 @@ internal static partial class TestRunner
         Console.OutputEncoding = System.Text.Encoding.UTF8;
 
         Run("release versions agree", ReleaseVersionsAgree);
+        Run("v0.8.6 runtime env overrides surface safely in summary & report while filtering secrets and device selectors", V086RuntimeEnvironmentOverridesSurfaceSafelyInSummaryAndReport);
         Run("v0.8.5 Comparison HTML heatmap rows, distinct series colors, viewport-fit modals, and show-all previews", V085ComparisonHtmlHeatmapColorsModalsAndShowAll);
         Run("v0.8.4 Run 2 mid-stream crash restarts server and resumes at Run 2 without score impact", V084Run2MidStreamCrashResumesAtRun2WithoutScoreImpact);
         Run("v0.8.4 shared 3-retry budget recovers crashes across Run 1, Run 2, and Run 3", V084SharedThreeRetryBudgetAcrossAllThreeStages);
@@ -2774,7 +2775,7 @@ internal static partial class TestRunner
 
     private static void ReleaseVersionsAgree()
     {
-        const string expected = "0.8.5";
+        const string expected = "0.8.6";
         var runnerField = typeof(BenchmarkRunner).GetField("ToolVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert(runnerField?.GetRawConstantValue() as string == expected, "BenchmarkRunner.ToolVersion must match the release version.");
         Assert(new BenchmarkRunResult().ToolVersion == expected, "BenchmarkRunResult.ToolVersion must match the release version.");

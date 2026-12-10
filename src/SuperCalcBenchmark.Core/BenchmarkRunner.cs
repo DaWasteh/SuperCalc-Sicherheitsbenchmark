@@ -4,7 +4,7 @@ namespace SuperCalcBenchmark.Core;
 
 public sealed class BenchmarkRunner
 {
-    private const string ToolVersion = "0.8.5";
+    private const string ToolVersion = "0.8.6";
 
     private readonly GroundTruthStore _groundTruthStore;
     private readonly PromptBuilder _promptBuilder;
@@ -87,14 +87,20 @@ public sealed class BenchmarkRunner
         // Identify the engine (llama.cpp/vLLM/...) and compute backend (Vulkan/HIP/CUDA/...)
         // that will answer. Metadata only: it is archived per scorecard so backend cohorts
         // can be compared, and it never influences parsing or scoring.
-        ServerRuntimeInfo? runtime = options.PresetRuntime;
+        ServerRuntimeInfo? presetRuntime = options.PresetRuntime;
+        if (presetRuntime is null && options.ProbeRuntime && LocalProcessInspector.IsLoopback(options.ServerUrl))
+        {
+            presetRuntime = await TryDiscoverMatchingAutoTunerRuntimeAsync(options.ServerUrl, cancellationToken).ConfigureAwait(false);
+        }
+
+        ServerRuntimeInfo? runtime = presetRuntime;
         if (options.ProbeRuntime)
         {
             try
             {
                 progress?.Invoke("Detecting inference engine and backend...");
                 using var probe = new ServerRuntimeProbe(timeout: TimeSpan.FromSeconds(8), apiKey: options.ServerApiKey);
-                runtime = await probe.ProbeAsync(options.ServerUrl, options.RuntimeOverride, options.PresetRuntime, inspectLocalProcess: true, cancellationToken).ConfigureAwait(false);
+                runtime = await probe.ProbeAsync(options.ServerUrl, options.RuntimeOverride, presetRuntime, inspectLocalProcess: true, cancellationToken).ConfigureAwait(false);
                 progress?.Invoke("Runtime: " + runtime.Summary());
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -104,7 +110,7 @@ public sealed class BenchmarkRunner
         }
         else if (options.RuntimeOverride is { IsEmpty: false })
         {
-            runtime = ServerRuntimeProbe.Compose(options.RuntimeOverride, options.PresetRuntime, new ServerRuntimeProbe.ObservedFacts(), null);
+            runtime = ServerRuntimeProbe.Compose(options.RuntimeOverride, presetRuntime, new ServerRuntimeProbe.ObservedFacts(), null);
         }
 
         var recoveryHandler = options.ServerCrashRecoveryHandler;
@@ -1630,6 +1636,40 @@ public sealed class BenchmarkRunner
                     throw new InvalidOperationException($"Ground truth drift: {vulnerability.Id} evidence is missing from source: {evidence}");
                 }
             }
+        }
+    }
+
+    private static async Task<ServerRuntimeInfo?> TryDiscoverMatchingAutoTunerRuntimeAsync(
+        string serverUrl,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var discovered = AutoTunerDiscovery.Discover();
+            if (discovered is null)
+            {
+                return null;
+            }
+
+            using var client = new AutoTunerClient(discovered, timeout: TimeSpan.FromSeconds(3));
+            var status = await client.GetStatusAsync(cancellationToken).ConfigureAwait(false);
+            var normalizedServer = serverUrl.TrimEnd('/');
+            var statusBackend = status.BackendUrl?.TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(statusBackend)
+                || !string.Equals(statusBackend, normalizedServer, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            return status.ToRuntimeInfo(discovered.Version);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
         }
     }
 

@@ -235,7 +235,48 @@ public sealed class ServerRuntimeInfo
         if (ExpertUsedCount is > 0) parts.Add($"experts {ExpertUsedCount}");
         if (IndexerTopK is > 0) parts.Add($"qsa {IndexerTopK}");
         if (YarnAttnFactor is > 0) parts.Add($"yarn {YarnAttnFactor.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}");
+        var envHighlights = FormatSafeEnvironmentOverrides(includeDeviceSelectors: false);
+        if (!string.IsNullOrWhiteSpace(envHighlights)) parts.Add("env " + envHighlights);
         return string.Join(" · ", parts);
+    }
+
+    /// <summary>
+    /// Formats non-secret server environment overrides (such as <c>GGML_CUDA_DISABLE_GRAPHS=1</c>
+    /// or <c>HIP_VISIBLE_DEVICES=0,1</c>) deterministically for logs and reports.
+    /// </summary>
+    public string? FormatSafeEnvironmentOverrides(bool includeDeviceSelectors = true)
+    {
+        if (Environment is null || Environment.Count == 0)
+        {
+            return null;
+        }
+
+        var parts = new List<string>();
+        foreach (var (key, value) in Environment.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(value))
+            {
+                continue;
+            }
+
+            var upper = key.ToUpperInvariant();
+            if (upper.Contains("KEY", StringComparison.Ordinal)
+                || upper.Contains("TOKEN", StringComparison.Ordinal)
+                || upper.Contains("SECRET", StringComparison.Ordinal)
+                || upper.Contains("PASS", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!includeDeviceSelectors && upper is "HIP_VISIBLE_DEVICES" or "CUDA_VISIBLE_DEVICES" or "GGML_VK_VISIBLE_DEVICES" or "ONEAPI_DEVICE_SELECTOR")
+            {
+                continue;
+            }
+
+            parts.Add($"{key}={value}");
+        }
+
+        return parts.Count == 0 ? null : string.Join(' ', parts);
     }
 }
 

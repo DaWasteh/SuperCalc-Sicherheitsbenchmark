@@ -515,7 +515,7 @@ internal static class Program
     private static async Task<int> AutoTunerCommandAsync(ParsedArgs args)
     {
         var connection = ResolveAutoTuner(args);
-        using var client = new AutoTunerClient(connection, timeout: TimeSpan.FromSeconds(60));
+        using var client = new AutoTunerClient(connection, timeout: TimeSpan.FromSeconds(180));
         var health = await client.GetHealthAsync();
         Console.WriteLine($"AutoTuner {health.Version} ({health.Service}, {health.Status}) at {connection.BaseUrl} [{connection.Source}]");
 
@@ -631,7 +631,7 @@ internal static class Program
             }
             else
             {
-                using var client = new AutoTunerClient(connection, timeout: TimeSpan.FromSeconds(60));
+                using var client = new AutoTunerClient(connection, timeout: TimeSpan.FromSeconds(180));
                 var catalogue = await client.GetModelsAsync();
                 var runtimes = await client.GetRuntimesAsync();
                 foreach (var requested in requestedModels)
