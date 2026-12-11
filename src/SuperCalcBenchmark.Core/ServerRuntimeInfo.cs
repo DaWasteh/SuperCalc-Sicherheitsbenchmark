@@ -1,7 +1,198 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace SuperCalcBenchmark.Core;
+
+public sealed class LoraAdapterMetadata
+{
+    [JsonPropertyName("id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Id { get; init; }
+
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = string.Empty;
+
+    [JsonPropertyName("fileName")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FileName { get; init; }
+
+    [JsonPropertyName("path")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Path { get; init; }
+
+    [JsonPropertyName("scale")]
+    public double Scale { get; init; }
+
+    [JsonPropertyName("active")]
+    public bool Active { get; init; }
+
+    [JsonPropertyName("alpha")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Alpha { get; init; }
+
+    [JsonPropertyName("rank")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Rank { get; init; }
+
+    [JsonPropertyName("dtype")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Dtype { get; init; }
+
+    [JsonPropertyName("architecture")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Architecture { get; init; }
+
+    [JsonPropertyName("sizeBytes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? SizeBytes { get; init; }
+
+    [JsonIgnore]
+    public string DisplayName => !string.IsNullOrWhiteSpace(Name)
+        ? Name
+        : (!string.IsNullOrWhiteSpace(FileName) ? System.IO.Path.GetFileNameWithoutExtension(FileName) : $"lora-{Id ?? 0}");
+
+    [JsonIgnore]
+    public string DisplayWithScale => $"{DisplayName}@{Scale.ToString("0.##", CultureInfo.InvariantCulture)}";
+}
+
+public sealed class StageTimingsTelemetry
+{
+    [JsonPropertyName("promptTokens")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PromptTokens { get; init; }
+
+    [JsonPropertyName("promptMs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PromptMs { get; init; }
+
+    [JsonPropertyName("promptTokensPerSecond")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PromptTokensPerSecond { get; init; }
+
+    [JsonPropertyName("predictedTokens")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PredictedTokens { get; init; }
+
+    [JsonPropertyName("predictedMs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PredictedMs { get; init; }
+
+    [JsonPropertyName("predictedTokensPerSecond")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? PredictedTokensPerSecond { get; init; }
+
+    [JsonPropertyName("cacheTokens")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? CacheTokens { get; init; }
+
+    [JsonPropertyName("draftTokensProposed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DraftTokensProposed { get; init; }
+
+    [JsonPropertyName("draftTokensAccepted")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DraftTokensAccepted { get; init; }
+
+    [JsonPropertyName("draftAcceptanceRate")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? DraftAcceptanceRate { get; init; }
+}
+
+public static class DrafterClassifier
+{
+    public const string None = "none";
+    public const string Ngram = "ngram";
+    public const string InternalMtp = "internal_mtp";
+    public const string ExternalDraft = "external_draft";
+    public const string HybridMtpNgram = "hybrid_mtp_ngram";
+    public const string HybridExternalNgram = "hybrid_external_ngram";
+
+    public static string Classify(string? specType, string? draftModel)
+    {
+        var hasExternal = !string.IsNullOrWhiteSpace(draftModel);
+        var spec = (specType ?? string.Empty).Trim().ToLowerInvariant();
+        var hasMtp = spec.Contains("draft-mtp", StringComparison.Ordinal) || spec == "mtp";
+        var hasNgram = spec.Contains("ngram", StringComparison.Ordinal);
+        var hasSpecDraft = spec.Contains("draft", StringComparison.Ordinal) && !hasMtp;
+
+        if (hasExternal || hasSpecDraft)
+        {
+            return hasNgram ? HybridExternalNgram : ExternalDraft;
+        }
+
+        if (hasMtp)
+        {
+            return hasNgram ? HybridMtpNgram : InternalMtp;
+        }
+
+        if (hasNgram)
+        {
+            return Ngram;
+        }
+
+        return None;
+    }
+
+    public static string DisplayModeLabel(string? mode) => (mode ?? None).ToLowerInvariant() switch
+    {
+        ExternalDraft => "External Draft",
+        HybridExternalNgram => "External Draft + n-gram",
+        InternalMtp => "Internal MTP",
+        HybridMtpNgram => "Internal MTP + n-gram",
+        Ngram => "n-gram",
+        _ => "None"
+    };
+
+    public static string FormatSummary(string? mode, string? draftModel, string? specType, int? draftNMax)
+    {
+        var resolved = string.IsNullOrWhiteSpace(mode) ? Classify(specType, draftModel) : mode;
+        var baseLabel = DisplayModeLabel(resolved);
+        var parts = new List<string> { baseLabel };
+        if (!string.IsNullOrWhiteSpace(draftModel))
+        {
+            parts.Add(Path.GetFileNameWithoutExtension(draftModel));
+        }
+        else if (!string.IsNullOrWhiteSpace(specType) && resolved is Ngram or HybridMtpNgram)
+        {
+            parts.Add(specType);
+        }
+
+        if (draftNMax is > 0)
+        {
+            parts.Add($"n={draftNMax}");
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    public static string? FormatActiveLoraSummary(IReadOnlyList<LoraAdapterMetadata>? adapters)
+    {
+        if (adapters is null || adapters.Count == 0)
+        {
+            return null;
+        }
+
+        var active = adapters.Where(a => a.Active && Math.Abs(a.Scale) > 1e-9).ToList();
+        if (active.Count == 0)
+        {
+            return null;
+        }
+
+        return string.Join(" + ", active.Select(a => a.DisplayWithScale));
+    }
+
+    public static string? FormatEngramDisplay(string? quant, string? source)
+    {
+        if (string.IsNullOrWhiteSpace(quant) && string.IsNullOrWhiteSpace(source))
+        {
+            return null;
+        }
+
+        var q = string.IsNullOrWhiteSpace(quant) ? "?" : quant.Trim();
+        return string.IsNullOrWhiteSpace(source) ? q : $"{q} ({source.Trim()})";
+    }
+}
 
 /// <summary>
 /// Canonical inference-runtime identity of the server a benchmark run talked to: which engine
@@ -92,6 +283,71 @@ public sealed class ServerRuntimeInfo
 
     [JsonPropertyName("specType")]
     public string? SpecType { get; init; }
+
+    [JsonPropertyName("drafterMode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DrafterMode { get; init; }
+
+    [JsonPropertyName("draftNMax")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DraftNMax { get; init; }
+
+    [JsonPropertyName("draftNMin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DraftNMin { get; init; }
+
+    [JsonPropertyName("draftGpuLayers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DraftGpuLayers { get; init; }
+
+    [JsonPropertyName("draftPMin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? DraftPMin { get; init; }
+
+    [JsonPropertyName("draftDevice")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DraftDevice { get; init; }
+
+    [JsonPropertyName("pleShard")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PleShard { get; init; }
+
+    [JsonPropertyName("engramQuant")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EngramQuant { get; init; }
+
+    [JsonPropertyName("engramSource")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EngramSource { get; init; }
+
+    [JsonPropertyName("engramFile")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EngramFile { get; init; }
+
+    [JsonPropertyName("loraAdapters")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<LoraAdapterMetadata>? LoraAdapters { get; init; }
+
+    [JsonPropertyName("loraInitWithoutApply")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? LoraInitWithoutApply { get; init; }
+
+    [JsonIgnore]
+    public bool HasActiveLora => LoraAdapters?.Any(a => a.Active && Math.Abs(a.Scale) > 1e-9) == true;
+
+    [JsonIgnore]
+    public string? ActiveLoraSummary => DrafterClassifier.FormatActiveLoraSummary(LoraAdapters);
+
+    [JsonIgnore]
+    public int PreloadedLoraCount => LoraAdapters?.Count ?? 0;
+
+    [JsonIgnore]
+    public string? EngramDisplayLabel => DrafterClassifier.FormatEngramDisplay(EngramQuant, EngramSource);
+
+    [JsonIgnore]
+    public string EffectiveDrafterMode => string.IsNullOrWhiteSpace(DrafterMode)
+        ? DrafterClassifier.Classify(SpecType, DraftModel)
+        : DrafterMode;
 
     /// <summary>Observed server-side reasoning effort/mode (e.g. "low", "medium", "high", "off", "default").</summary>
     [JsonPropertyName("reasoningEffort")]
@@ -232,6 +488,10 @@ public sealed class ServerRuntimeInfo
         if (Threads.HasValue) parts.Add($"threads {Threads}");
         if (BatchSize.HasValue) parts.Add($"batch {BatchSize}/{UBatchSize?.ToString() ?? "?"}");
         if (!string.IsNullOrWhiteSpace(SpecType)) parts.Add("spec " + SpecType);
+        if (!string.IsNullOrWhiteSpace(DraftModel)) parts.Add("draft " + Path.GetFileName(DraftModel));
+        if (!string.IsNullOrWhiteSpace(EngramDisplayLabel)) parts.Add("engram " + EngramDisplayLabel);
+        if (!string.IsNullOrWhiteSpace(ActiveLoraSummary)) parts.Add("lora " + ActiveLoraSummary);
+        else if (PreloadedLoraCount > 0) parts.Add($"lora none ({PreloadedLoraCount} preloaded)");
         if (ExpertUsedCount is > 0) parts.Add($"experts {ExpertUsedCount}");
         if (IndexerTopK is > 0) parts.Add($"qsa {IndexerTopK}");
         if (YarnAttnFactor is > 0) parts.Add($"yarn {YarnAttnFactor.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}");

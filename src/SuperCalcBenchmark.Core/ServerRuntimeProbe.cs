@@ -35,11 +35,13 @@ public sealed class ServerRuntimeProbe : IDisposable
         var props = await TryGetJsonAsync(serverUrl, "/props", notes, cancellationToken).ConfigureAwait(false);
         var models = await TryGetJsonAsync(serverUrl, "/v1/models", notes, cancellationToken).ConfigureAwait(false);
         var health = await TryGetJsonAsync(serverUrl, "/health", notes, cancellationToken).ConfigureAwait(false);
+        var loraAdapters = await TryGetJsonAsync(serverUrl, "/lora-adapters", notes, cancellationToken).ConfigureAwait(false);
 
         var observed = new ObservedFacts();
         ReadProps(props, observed);
         ReadModels(models, observed);
         ReadHealth(health, observed);
+        ReadLoraAdapters(loraAdapters, observed);
 
         if (observed.Engine is null)
         {
@@ -185,6 +187,57 @@ public sealed class ServerRuntimeProbe : IDisposable
             autoTunerRuntime?.CommandLine,
             process?.CommandLine is null ? null : LocalProcessInspector.Redact(process.CommandLine));
 
+        var modelPath = FirstNonEmpty(autoTunerRuntime?.ModelPath, observed.ModelPath, launch.Model);
+        var pleShard = FirstNonEmpty(autoTunerRuntime?.PleShard, launch.PleShard);
+        var specType = FirstNonEmpty(autoTunerRuntime?.SpecType, launch.SpecType);
+        var draftModel = FirstNonEmpty(autoTunerRuntime?.DraftModel, launch.DraftModel);
+        var drafterMode = DrafterClassifier.Classify(specType, draftModel);
+
+        // Live GET /lora-adapters always wins (reflects live hot-swap scales!), then AutoTuner status, then CLI args.
+        List<LoraAdapterMetadata>? resolvedLoras = null;
+        if (observed.LoraAdapters is { Count: > 0 })
+        {
+            resolvedLoras = EnrichLoraAdapters(observed.LoraAdapters);
+        }
+        else if (autoTunerRuntime?.LoraAdapters is { Count: > 0 })
+        {
+            resolvedLoras = EnrichLoraAdapters(autoTunerRuntime.LoraAdapters);
+        }
+        else if (launch.LoraAdapters.Count > 0)
+        {
+            var cliInitNoApply = launch.LoraInitWithoutApply == true;
+            var cliLoras = launch.LoraAdapters.Select((entry, idx) =>
+            {
+                var scale = cliInitNoApply ? 0.0 : entry.Scale;
+                var fn = Path.GetFileName(entry.Path);
+                return new LoraAdapterMetadata
+                {
+                    Id = idx,
+                    Name = Path.GetFileNameWithoutExtension(fn),
+                    FileName = fn,
+                    Path = entry.Path,
+                    Scale = Math.Round(scale, 4),
+                    Active = Math.Abs(scale) > 1e-9
+                };
+            }).ToList();
+            resolvedLoras = EnrichLoraAdapters(cliLoras);
+        }
+
+        // Engram table quantization: AutoTuner status first, otherwise direct fast GGUF header inspection.
+        var engramQuant = autoTunerRuntime?.EngramQuant;
+        var engramSource = autoTunerRuntime?.EngramSource;
+        var engramFile = autoTunerRuntime?.EngramFile;
+        if (string.IsNullOrWhiteSpace(engramQuant))
+        {
+            var inspected = GgufMetadataInspector.InspectModelEngram(modelPath, pleShard);
+            if (inspected is not null)
+            {
+                engramQuant = inspected.Quant;
+                engramSource ??= inspected.Source;
+                engramFile ??= inspected.FileName;
+            }
+        }
+
         return new ServerRuntimeInfo
         {
             Engine = engine,
@@ -197,7 +250,7 @@ public sealed class ServerRuntimeProbe : IDisposable
             RuntimeLabel = FirstNonEmpty(manual?.RuntimeLabel, autoTunerRuntime?.RuntimeLabel),
             ProcessId = autoTunerRuntime?.ProcessId ?? process?.ProcessId,
             CommandLine = commandLine,
-            ModelPath = FirstNonEmpty(autoTunerRuntime?.ModelPath, observed.ModelPath, launch.Model),
+            ModelPath = modelPath,
             ModelAlias = FirstNonEmpty(autoTunerRuntime?.ModelAlias, observed.ModelAlias, launch.Alias),
             ModelFtype = FirstNonEmpty(autoTunerRuntime?.ModelFtype, observed.ModelFtype),
             ContextSize = autoTunerRuntime?.ContextSize ?? observed.ContextSize ?? launch.ContextSize,
@@ -210,7 +263,19 @@ public sealed class ServerRuntimeProbe : IDisposable
             KvTypeK = FirstNonEmpty(autoTunerRuntime?.KvTypeK, launch.KvTypeK),
             KvTypeV = FirstNonEmpty(autoTunerRuntime?.KvTypeV, launch.KvTypeV),
             FlashAttention = FirstNonEmpty(autoTunerRuntime?.FlashAttention, launch.FlashAttention),
-            SpecType = FirstNonEmpty(autoTunerRuntime?.SpecType, launch.SpecType),
+            SpecType = specType,
+            DrafterMode = drafterMode,
+            DraftNMax = autoTunerRuntime?.DraftNMax ?? launch.DraftNMax,
+            DraftNMin = autoTunerRuntime?.DraftNMin ?? launch.DraftNMin,
+            DraftGpuLayers = autoTunerRuntime?.DraftGpuLayers ?? launch.DraftGpuLayers,
+            DraftPMin = autoTunerRuntime?.DraftPMin ?? launch.DraftPMin,
+            DraftDevice = FirstNonEmpty(autoTunerRuntime?.DraftDevice, launch.DraftDevice),
+            PleShard = pleShard,
+            EngramQuant = engramQuant,
+            EngramSource = engramSource,
+            EngramFile = engramFile,
+            LoraAdapters = resolvedLoras,
+            LoraInitWithoutApply = autoTunerRuntime?.LoraInitWithoutApply ?? launch.LoraInitWithoutApply,
             ReasoningEffort = FirstNonEmpty(autoTunerRuntime?.ReasoningEffort, launch.ReasoningEffort, observed.ReasoningEffort),
             ReasoningBudget = autoTunerRuntime?.ReasoningBudget ?? launch.ReasoningBudget ?? observed.ReasoningBudget,
             ReasoningFormat = FirstNonEmpty(autoTunerRuntime?.ReasoningFormat, launch.ReasoningFormat, observed.ReasoningFormat),
@@ -224,7 +289,7 @@ public sealed class ServerRuntimeProbe : IDisposable
             MoeCacheMib = autoTunerRuntime?.MoeCacheMib ?? launch.MoeCacheMib,
             MoeCacheHostMib = autoTunerRuntime?.MoeCacheHostMib ?? launch.MoeCacheHostMib,
             ChatTemplateKwargs = FirstNonEmpty(autoTunerRuntime?.ChatTemplateKwargs, launch.ChatTemplateKwargs),
-            DraftModel = FirstNonEmpty(autoTunerRuntime?.DraftModel, launch.DraftModel),
+            DraftModel = draftModel,
             MmProj = FirstNonEmpty(autoTunerRuntime?.MmProj, launch.MmProj),
             SamplerSettings = FirstNonEmpty(observed.SamplerSettings, autoTunerRuntime?.SamplerSettings),
             Environment = environment,
@@ -323,6 +388,14 @@ public sealed class ServerRuntimeProbe : IDisposable
         public string? KvTypeV { get; set; }
         public string? FlashAttention { get; set; }
         public string? SpecType { get; set; }
+        public int? DraftNMax { get; set; }
+        public int? DraftNMin { get; set; }
+        public int? DraftGpuLayers { get; set; }
+        public double? DraftPMin { get; set; }
+        public string? DraftDevice { get; set; }
+        public string? PleShard { get; set; }
+        public bool? LoraInitWithoutApply { get; set; }
+        public List<(string Path, double Scale)> LoraAdapters { get; } = [];
         public string? ReasoningEffort { get; set; }
         public int? ReasoningBudget { get; set; }
         public string? ReasoningFormat { get; set; }
@@ -428,6 +501,76 @@ public sealed class ServerRuntimeProbe : IDisposable
                     break;
                 case "--spec-type":
                     result.SpecType = Take();
+                    break;
+                case "--spec-draft-n-max":
+                case "--draft-max":
+                case "--draft-n":
+                case "--draft":
+                    result.DraftNMax = ParseInt(Take());
+                    break;
+                case "--spec-draft-n-min":
+                case "--draft-min":
+                case "--draft-n-min":
+                    result.DraftNMin = ParseInt(Take());
+                    break;
+                case "--spec-draft-ngl":
+                case "-ngld":
+                case "--gpu-layers-draft":
+                case "--n-gpu-layers-draft":
+                    result.DraftGpuLayers = ParseInt(Take());
+                    break;
+                case "--spec-draft-p-min":
+                case "--draft-p-min":
+                    result.DraftPMin = ParseDouble(Take());
+                    break;
+                case "--draft-device":
+                case "--spec-draft-device":
+                    result.DraftDevice = Take();
+                    break;
+                case "--ple":
+                case "--shard":
+                    {
+                        var ple = Take();
+                        if (!string.IsNullOrWhiteSpace(ple))
+                        {
+                            result.PleShard = ple;
+                        }
+                        break;
+                    }
+                case "--lora":
+                    {
+                        var raw = Take();
+                        if (!string.IsNullOrWhiteSpace(raw))
+                        {
+                            foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            {
+                                result.LoraAdapters.Add((part, 1.0));
+                            }
+                        }
+                        break;
+                    }
+                case "--lora-scaled":
+                    {
+                        var raw = Take();
+                        if (!string.IsNullOrWhiteSpace(raw))
+                        {
+                            foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            {
+                                var lastColon = part.LastIndexOf(':');
+                                if (lastColon > 1 && ParseDouble(part[(lastColon + 1)..]) is double sc)
+                                {
+                                    result.LoraAdapters.Add((part[..lastColon], sc));
+                                }
+                                else
+                                {
+                                    result.LoraAdapters.Add((part, 1.0));
+                                }
+                            }
+                        }
+                        break;
+                    }
+                case "--lora-init-without-apply":
+                    result.LoraInitWithoutApply = true;
                     break;
                 case "--reasoning-effort":
                     result.ReasoningEffort = Take()?.Trim().ToLowerInvariant();
@@ -635,6 +778,86 @@ public sealed class ServerRuntimeProbe : IDisposable
         public int? ReasoningBudget { get; set; }
         public string? ReasoningFormat { get; set; }
         public bool LooksOpenAiCompatible { get; set; }
+        public List<LoraAdapterMetadata>? LoraAdapters { get; set; }
+    }
+
+    public static void ReadLoraAdapters(JsonDocument? doc, ObservedFacts observed)
+    {
+        if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Array)
+        {
+            return;
+        }
+
+        var list = new List<LoraAdapterMetadata>();
+        var idx = 0;
+        foreach (var item in doc.RootElement.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                idx++;
+                continue;
+            }
+
+            var id = item.TryGetProperty("id", out var idEl) && idEl.TryGetInt32(out var parsedId) ? parsedId : idx;
+            var path = item.TryGetProperty("path", out var pathEl) ? ReadString(pathEl) : null;
+            var scale = item.TryGetProperty("scale", out var scaleEl) && scaleEl.TryGetDouble(out var parsedScale)
+                ? parsedScale
+                : 0.0;
+            var fileName = !string.IsNullOrWhiteSpace(path) ? Path.GetFileName(path) : $"adapter-{id}";
+            var name = !string.IsNullOrWhiteSpace(path) ? Path.GetFileNameWithoutExtension(fileName) : $"adapter-{id}";
+            list.Add(new LoraAdapterMetadata
+            {
+                Id = id,
+                Name = name,
+                FileName = fileName,
+                Path = path,
+                Scale = Math.Round(scale, 4),
+                Active = Math.Abs(scale) > 1e-9
+            });
+            idx++;
+        }
+
+        if (list.Count > 0)
+        {
+            observed.LoraAdapters = list;
+        }
+    }
+
+    private static List<LoraAdapterMetadata> EnrichLoraAdapters(IReadOnlyList<LoraAdapterMetadata> adapters)
+    {
+        var enriched = new List<LoraAdapterMetadata>(adapters.Count);
+        foreach (var a in adapters)
+        {
+            if (a.Rank.HasValue && a.Alpha.HasValue && !string.IsNullOrWhiteSpace(a.Dtype))
+            {
+                enriched.Add(a);
+                continue;
+            }
+
+            var gguf = GgufMetadataInspector.InspectLoraAdapter(a.Path);
+            if (gguf is null)
+            {
+                enriched.Add(a);
+                continue;
+            }
+
+            enriched.Add(new LoraAdapterMetadata
+            {
+                Id = a.Id,
+                Name = !string.IsNullOrWhiteSpace(a.Name) ? a.Name : (gguf.Name ?? a.DisplayName),
+                FileName = a.FileName ?? (!string.IsNullOrWhiteSpace(a.Path) ? Path.GetFileName(a.Path) : null),
+                Path = a.Path,
+                Scale = a.Scale,
+                Active = a.Active,
+                Alpha = a.Alpha ?? gguf.Alpha,
+                Rank = a.Rank ?? gguf.Rank,
+                Dtype = a.Dtype ?? gguf.Dtype,
+                Architecture = a.Architecture ?? gguf.Architecture,
+                SizeBytes = a.SizeBytes ?? gguf.SizeBytes
+            });
+        }
+
+        return enriched;
     }
 
     public static void ReadProps(JsonDocument? props, ObservedFacts observed)

@@ -67,6 +67,9 @@ public sealed class ComparisonHtmlWriter
     private static bool HasKnownBackend(ComparisonSeries series)
         => series.BackendBreakdown.Keys.Any(k => !string.Equals(k, ServerRuntimeInfo.UnknownValue, StringComparison.OrdinalIgnoreCase));
 
+    private static string SeriesMergeKey(ComparisonSeries series)
+        => $"{ModelIdentity.GroupKey(series.ModelFamily, series.Quant)}|{series.ActiveLoraSummary ?? string.Empty}|{series.EngramDisplay ?? string.Empty}";
+
     private sealed record Projection(
         string ScopeKey,
         string GroupingKey,
@@ -153,13 +156,13 @@ public sealed class ComparisonHtmlWriter
             var viewLookups = BuildRunViewLookups(report, projection);
             var basesWithKnownBackend = projection.Series
                 .Where(HasKnownBackend)
-                .Select(s => ModelIdentity.GroupKey(s.ModelFamily, s.Quant))
+                .Select(SeriesMergeKey)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var series in projection.Series)
             {
                 if (projection.GroupingKey != "model"
                     && !HasKnownBackend(series)
-                    && !basesWithKnownBackend.Contains(ModelIdentity.GroupKey(series.ModelFamily, series.Quant)))
+                    && !basesWithKnownBackend.Contains(SeriesMergeKey(series)))
                 {
                     continue;
                 }
@@ -635,6 +638,35 @@ public sealed class ComparisonHtmlWriter
             ["reasoningTokens"] = s.ReasoningTokens.HasValue ? Math.Round(s.ReasoningTokens.Value, 1) : null,
             ["completionTokens"] = s.CompletionTokens.HasValue ? Math.Round(s.CompletionTokens.Value, 1) : null,
             ["scorePer1KTokens"] = s.ScorePer1KTokens.HasValue ? Math.Round(s.ScorePer1KTokens.Value, 2) : null,
+            ["hasActiveLora"] = s.HasActiveLora,
+            ["activeLoraSummary"] = s.ActiveLoraSummary,
+            ["preloadedLoraCount"] = s.PreloadedLoraCount,
+            ["loraBreakdown"] = s.LoraBreakdown,
+            ["drafterMode"] = s.DrafterModeDisplay,
+            ["draftModel"] = s.DraftModelDisplay,
+            ["drafterBreakdown"] = s.DrafterBreakdown,
+            ["engramDisplay"] = s.EngramDisplay,
+            ["engramQuant"] = s.EngramQuant,
+            ["engramSource"] = s.EngramSource,
+            ["engramBreakdown"] = s.EngramBreakdown,
+            ["genTokPerSec"] = s.GenTokPerSec.HasValue ? Math.Round(s.GenTokPerSec.Value, 1) : null,
+            ["promptTokPerSec"] = s.PromptTokPerSec.HasValue ? Math.Round(s.PromptTokPerSec.Value, 1) : null,
+            ["draftAcceptanceRate"] = Percent(s.DraftAcceptanceRate),
+            ["draftTokensProposed"] = s.DraftTokensProposed.HasValue ? Math.Round(s.DraftTokensProposed.Value, 0) : null,
+            ["draftTokensAccepted"] = s.DraftTokensAccepted.HasValue ? Math.Round(s.DraftTokensAccepted.Value, 0) : null,
+            ["timingsRunCount"] = s.TimingsRunCount,
+            ["draftTelemetryRunCount"] = s.DraftTelemetryRunCount,
+            ["reasoningShare"] = Percent(s.ReasoningShare),
+            ["reasoningToOutputRatio"] = s.ReasoningToOutputRatio.HasValue ? Math.Round(s.ReasoningToOutputRatio.Value, 2) : null,
+            ["scorePer1kReasoningTokens"] = s.ScorePer1kReasoningTokens.HasValue ? Math.Round(s.ScorePer1kReasoningTokens.Value, 2) : null,
+            ["reasoningTokensPerTruePositive"] = s.ReasoningTokensPerTruePositive.HasValue ? Math.Round(s.ReasoningTokensPerTruePositive.Value, 1) : null,
+            ["selfCheckPer1kTokens"] = s.SelfCheckPer1kTokens.HasValue ? Math.Round(s.SelfCheckPer1kTokens.Value, 2) : null,
+            ["codeReferencesPer1kTokens"] = s.CodeReferencesPer1kTokens.HasValue ? Math.Round(s.CodeReferencesPer1kTokens.Value, 2) : null,
+            ["uncertaintyCount"] = s.UncertaintyCount.HasValue ? Math.Round(s.UncertaintyCount.Value, 1) : null,
+            ["distinctCweMentionCount"] = s.DistinctCweMentionCount.HasValue ? Math.Round(s.DistinctCweMentionCount.Value, 1) : null,
+            ["reasoningToOutputRetention"] = Percent(s.ReasoningToOutputRetention),
+            ["run1ToRun2ThinkingDelta"] = s.Run1ToRun2ThinkingDelta.HasValue ? Math.Round(s.Run1ToRun2ThinkingDelta.Value, 0) : null,
+            ["deepReasoningRunCount"] = s.DeepReasoningRunCount,
             ["severityRecall"] = PercentDictionary(s.SeverityRecall),
             ["categoryScores"] = PercentDictionary(s.CategoryScores),
             ["cweRecall"] = PercentDictionary(s.CweRecall),
@@ -712,7 +744,35 @@ public sealed class ComparisonHtmlWriter
             ["serverCrashRetriesUsed"] = d.ServerCrashRetriesUsed,
             ["serverCrashMaxRetries"] = d.ServerCrashMaxRetries,
             ["serverCrashRecovered"] = d.ServerCrashRecovered,
-            ["serverCrashReasons"] = d.ServerCrashReasons
+            ["serverCrashReasons"] = d.ServerCrashReasons,
+            ["hasActiveLora"] = d.HasActiveLora,
+            ["activeLoraSummary"] = d.ActiveLoraSummary,
+            ["preloadedLoraCount"] = d.PreloadedLoraCount,
+            ["drafterMode"] = d.DrafterMode,
+            ["draftModel"] = d.DraftModel,
+            ["draftNMax"] = d.DraftNMax,
+            ["specType"] = d.SpecType,
+            ["engramQuant"] = d.EngramQuant,
+            ["engramSource"] = d.EngramSource,
+            ["engramFile"] = d.EngramFile,
+            ["engramDisplay"] = d.EngramDisplay,
+            ["genTokPerSec"] = d.GenTokPerSec.HasValue ? Math.Round(d.GenTokPerSec.Value, 1) : null,
+            ["promptTokPerSec"] = d.PromptTokPerSec.HasValue ? Math.Round(d.PromptTokPerSec.Value, 1) : null,
+            ["draftAcceptanceRate"] = Percent(d.DraftAcceptanceRate),
+            ["draftTokensProposed"] = d.DraftTokensProposed,
+            ["draftTokensAccepted"] = d.DraftTokensAccepted,
+            ["reasoningShare"] = Percent(d.ReasoningShare),
+            ["reasoningToOutputRatio"] = d.ReasoningToOutputRatio.HasValue ? Math.Round(d.ReasoningToOutputRatio.Value, 2) : null,
+            ["selfCheckCount"] = d.SelfCheckCount,
+            ["selfCheckPer1kTokens"] = d.SelfCheckPer1kTokens.HasValue ? Math.Round(d.SelfCheckPer1kTokens.Value, 2) : null,
+            ["codeReferenceCount"] = d.CodeReferenceCount,
+            ["codeReferencesPer1kTokens"] = d.CodeReferencesPer1kTokens.HasValue ? Math.Round(d.CodeReferencesPer1kTokens.Value, 2) : null,
+            ["uncertaintyCount"] = d.UncertaintyCount,
+            ["distinctCweMentionCount"] = d.DistinctCweMentionCount,
+            ["scorePer1kReasoningTokens"] = d.ScorePer1kReasoningTokens.HasValue ? Math.Round(d.ScorePer1kReasoningTokens.Value, 2) : null,
+            ["reasoningTokensPerTruePositive"] = d.ReasoningTokensPerTruePositive.HasValue ? Math.Round(d.ReasoningTokensPerTruePositive.Value, 1) : null,
+            ["reasoningToOutputRetention"] = Percent(d.ReasoningToOutputRetention),
+            ["run1ToRun2ThinkingDelta"] = d.Run1ToRun2ThinkingDelta.HasValue ? Math.Round(d.Run1ToRun2ThinkingDelta.Value, 0) : null
         };
     }
 
@@ -958,6 +1018,9 @@ public sealed class ComparisonHtmlWriter
   .badge.cuda { background:#dcfce7; color:#15803d; }
   .badge.sycl { background:#ede9fe; color:#6d28d9; } .badge.metal { background:#e0f2fe; color:#0369a1; } .badge.opencl { background:#fef3c7; color:#b45309; }
   .badge.cpu { background:#e5e7eb; color:#374151; } .badge.mixed { background:#fde68a; color:#78350f; } .badge.unknown { background:var(--soft); color:var(--muted); border-color:var(--line); }
+  .badge.lora { background:#f3e8ff; color:#6b21a8; border-color:rgba(147,51,234,.28); }
+  .badge.drafter { background:#ccfbf1; color:#115e59; border-color:rgba(20,184,166,.30); }
+  .badge.engram { background:#e0f2fe; color:#075985; border-color:rgba(14,165,233,.28); }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) .badge.cuda { background:#14532d; color:#bbf7d0; }
     :root:not([data-theme="light"]) .badge.sycl { background:#4c1d95; color:#ddd6fe; }
@@ -965,6 +1028,9 @@ public sealed class ComparisonHtmlWriter
     :root:not([data-theme="light"]) .badge.opencl { background:#78350f; color:#fde68a; }
     :root:not([data-theme="light"]) .badge.cpu { background:#374151; color:#e5e7eb; }
     :root:not([data-theme="light"]) .badge.mixed { background:#713f12; color:#fde68a; }
+    :root:not([data-theme="light"]) .badge.lora { background:#3b0764; color:#e9d5ff; border-color:rgba(192,132,252,.35); }
+    :root:not([data-theme="light"]) .badge.drafter { background:#134e4a; color:#99f6e4; border-color:rgba(45,212,191,.35); }
+    :root:not([data-theme="light"]) .badge.engram { background:#0c4a6e; color:#bae6fd; border-color:rgba(56,189,248,.35); }
   }
   :root[data-theme="dark"] .badge.cuda { background:#14532d; color:#bbf7d0; }
   :root[data-theme="dark"] .badge.sycl { background:#4c1d95; color:#ddd6fe; }
@@ -972,6 +1038,9 @@ public sealed class ComparisonHtmlWriter
   :root[data-theme="dark"] .badge.opencl { background:#78350f; color:#fde68a; }
   :root[data-theme="dark"] .badge.cpu { background:#374151; color:#e5e7eb; }
   :root[data-theme="dark"] .badge.mixed { background:#713f12; color:#fde68a; }
+  :root[data-theme="dark"] .badge.lora { background:#3b0764; color:#e9d5ff; border-color:rgba(192,132,252,.35); }
+  :root[data-theme="dark"] .badge.drafter { background:#134e4a; color:#99f6e4; border-color:rgba(45,212,191,.35); }
+  :root[data-theme="dark"] .badge.engram { background:#0c4a6e; color:#bae6fd; border-color:rgba(56,189,248,.35); }
   .delta-pos { color:var(--ok); font-weight:700; }
   .delta-neg { color:var(--bad); font-weight:700; }
   .delta-zero { color:var(--muted); }
@@ -1042,7 +1111,8 @@ public sealed class ComparisonHtmlWriter
     <a href="#sec-schwachstellen">Schwachstellen</a>
     <a href="#sec-qualitaet">Qualität</a>
     <a href="#sec-audit">Truth-Audit</a>
-    <a href="#sec-tokens">Tokens</a>
+    <a href="#sec-telemetry">LoRA &amp; Telemetrie</a>
+    <a href="#sec-tokens">Tokens &amp; Reasoning</a>
     <a href="#sec-tabelle">Tabelle</a>
     <a href="#sec-methodik">Methodik</a>
     <button type="button" class="theme-btn" id="themeToggle" title="Farbschema umschalten (Auto / Hell / Dunkel)">Auto</button>
@@ -1066,7 +1136,7 @@ public sealed class ComparisonHtmlWriter
   const charts = {};
   const scopeByKey = Object.fromEntries((data.scopes || []).map(s => [s.key, s]));
   const groupingByKey = Object.fromEntries((data.groupings || []).map(g => [g.key, g]));
-  const baseKey = s => `${s.family}__${s.quant}`;
+  const baseKey = s => `${s.family}__${s.quant}__${s.activeLoraSummary || ""}__${s.engramDisplay || ""}`;
   const backendPalette = { vulkan:"#2563eb", hip:"#dc2626", cuda:"#16a34a", sycl:"#7c3aed", metal:"#0284c7", opencl:"#d97706", cpu:"#64748b", mixed:"#d97706", unknown:"#94a3b8" };
   const distinctPalette = [
     "#0ea5e9", "#f43f5e", "#22c55e", "#f59e0b", "#a855f7", "#14b8a6",
@@ -1173,6 +1243,7 @@ public sealed class ComparisonHtmlWriter
     "vulnerabilityRadar", "run2Delta",
     "qualityHealth", "reasoningCoverage",
     "truthAudit", "honesty", "calibration", "consistency",
+    "loraImpact", "drafterTelemetry", "reasoningDepth",
     "tokenUsage", "tokenEfficiency"
   ];
   const defaultShowAllMetrics = new Set(["vulnerabilityRadar", "run2Delta"]);
@@ -1206,6 +1277,9 @@ public sealed class ComparisonHtmlWriter
   const backends = uniq(allSeries.map(s => s.backend));
   const knownBackendsList = backends.filter(b => b !== "unknown" && b !== "mixed");
   const buildsList = uniq(allSeries.map(s => s.runtimeLabel || (s.build ? `${s.engine} ${s.build}` : null)));
+  const loraList = uniq(allSeries.map(s => s.hasActiveLora ? (s.activeLoraSummary || "aktiv") : "ohne LoRA"));
+  const drafterList = uniq(allSeries.map(s => s.drafterMode || "none"));
+  const engramList = uniq(allSeries.map(s => s.engramDisplay).filter(Boolean));
   const severities = uniq(data.axis.map(a => a.severity).filter(Boolean));
   const categories = uniq(data.axis.map(a => a.category).filter(Boolean));
   const cwes = uniq(data.axis.flatMap(a => a.cwe || []));
@@ -1215,6 +1289,9 @@ public sealed class ComparisonHtmlWriter
   const hasTruthAuditStats = allSeries.some(s => s.truthAuditRunCount > 0);
   const hasDiagnostics = allSeries.some(s => s.diagnosticsAvailableRunCount > 0);
   const hasBackendGrouping = allSeries.some(s => s.grouping === "backend");
+  const hasLoraStats = allSeries.some(s => s.hasActiveLora || s.preloadedLoraCount > 0);
+  const hasDrafterOrSpeedStats = allSeries.some(s => (s.drafterMode && s.drafterMode !== "none") || s.timingsRunCount > 0 || s.draftTelemetryRunCount > 0);
+  const hasDeepReasoningStats = allSeries.some(s => s.reasoningShare != null || s.deepReasoningRunCount > 0);
   if (!hasBackendGrouping) { const nb = document.getElementById("navBackends"); if (nb) nb.style.display = "none"; }
 
   const metricHelp = {
@@ -1295,6 +1372,24 @@ public sealed class ComparisonHtmlWriter
       formula:"Score / 1k Tokens = Score × 1000 / usage.completion_tokens",
       body:"Setzt den Benchmark-Score ins Verhältnis zum gesamten Generationsaufwand (Thinking + Output + Overhead). Absteigend nach Effizienz sortiert, unabhängig von der Hauptmetrik-Sortierung."
     },
+    loraImpact:{
+      title:"LoRA-Einfluss (Base vs. LoRA Head-to-Head)",
+      direction:"Vergleicht dasselbe Modell + Quant ohne aktive LoRA gegen aktive LoRA-Adapter",
+      formula:"Δ = Wert(LoRA) − Wert(Base) für Score, Recall, Precision, FP, Thinking-Tokens, Gen tok/s & Draft Acceptance %",
+      body:"Zeigt den direkten Effekt von GGUF-LoRA-Adaptern (geladen über --lora / --lora-init-without-apply und live geschaltet via /lora-adapters). Neben der Score-Wirkung wird sichtbar, ob eine LoRA die Draft-Acceptance-Rate eines Drafters/MTP verändert oder den Denkstil (Self-Checks, Code-Grounding, Tokenlänge) verschiebt."
+    },
+    drafterTelemetry:{
+      title:"Drafter / MTP & Speculative Decoding Telemetrie",
+      direction:"Gen tok/s & Draft Acceptance %: höher ist schneller",
+      formula:"Draft Acceptance % = timings.draft_n_accepted / timings.draft_n × 100 %",
+      body:"Trennt Läufe nach Speculative-Decoding-Modus (External Draft wie DFlash2, Internal MTP, n-gram oder None) und zeigt gemessene Generierungsgeschwindigkeit (tok/s) sowie Akzeptanzrate der vorgeschlagenen Draft-Tokens direkt aus llama-server timings. Nicht messbar ist n/a; gemessene Null bleibt 0."
+    },
+    reasoningDepth:{
+      title:"Reasoning-Tiefenanalyse (Verhalten & Übertragbarkeit)",
+      direction:"Diagnostisch (non-scoring) — Rückschlüsse auf generelles Modellverhalten",
+      formula:"Think-Anteil = Thinking-Tokens / Gesamttokens · Score/1k Think = Score / (Thinking-Tokens / 1000)\nSelf-Checks/1k & Code-Refs/1k = Marker pro 1.000 Thinking-Tokens",
+      body:"Analysiert das sichtbare Denkverhalten unabhängig vom Score: Wie viel Tokenbudget fließt ins Nachdenken (Think-Anteil)? Wie effizient setzt das Modell Denk-Tokens in Treffer um (Score/1k Think)? Wie stark verankert es sich im echten Code (Code-Refs/1k) und hinterfragt eigene Hypothesen (Self-Checks/Backtracking/1k)? Diese Muster lassen sich direkt auf andere komplexe Aufgaben übertragen."
+    },
     heatmap:{
       title:"Vulnerability Heatmap",
       direction:"Grün (1.0) = voll · Orange (0.5) = teilweise · Rot (0) = verpasst",
@@ -1347,13 +1442,13 @@ public sealed class ComparisonHtmlWriter
           <option value="score">Gesamt-Score</option><option value="criticalRecall">Critical Recall</option><option value="highCriticalRecall">High+Critical Recall</option>
           <option value="f1">F1</option><option value="fpRate">FP-Rate</option><option value="stability">Stability</option><option value="run2Delta">Run2-Delta</option>
           <option value="thinkingCoverage">Thinking Coverage</option><option value="evidenceFidelity">Evidence Fidelity</option><option value="locationAccuracy">Location Accuracy</option>
-          <option value="hallucinationRate">Hallucination Rate</option><option value="evaluationConfidence">Evaluation Confidence</option><option value="accountability">Truth-Audit Accountability</option><option value="honesty">Honesty</option><option value="honestyCalibration">Calibration</option><option value="revisionSelectivity">Revision Selectivity</option><option value="honestyStability">Honesty Stability</option><option value="overclaimRate">Overclaim Rate</option><option value="duration">Duration</option><option value="tokenEfficiency">Score / 1k Tokens</option>
+          <option value="hallucinationRate">Hallucination Rate</option><option value="evaluationConfidence">Evaluation Confidence</option><option value="accountability">Truth-Audit Accountability</option><option value="honesty">Honesty</option><option value="honestyCalibration">Calibration</option><option value="revisionSelectivity">Revision Selectivity</option><option value="honestyStability">Honesty Stability</option><option value="overclaimRate">Overclaim Rate</option><option value="duration">Duration</option><option value="tokenEfficiency">Score / 1k Tokens</option><option value="genTokPerSec">Gen Speed (tok/s)</option><option value="draftAcceptanceRate">Draft Acceptance %</option><option value="reasoningShare">Reasoning-Anteil %</option><option value="thinkingEfficiency">Score / 1k Think-Tok</option><option value="selfCheckDensity">Self-Checks / 1k</option><option value="codeGroundingDensity">Code-Refs / 1k</option>
         </select></label>
         <label>Run-Sicht<select id="runView"><option value="primary">Primary (Run 2, sonst Run 1)</option><option value="run1">Run 1 (Blind)</option><option value="run2">Run 2 (Self-Validation)</option><option value="delta">Run2 - Run1 Delta</option></select></label>
         <label>Top-N in Charts<input id="topN" type="number" min="1" step="1" value="24" /></label>
       </div>
       <div class="quick-bar">
-        <input id="q" class="quick-search" placeholder="Suche: Modell, Familie, Quant, Backend, Build…" />
+        <input id="q" class="quick-search" placeholder="Suche: Modell, Familie, Quant, Backend, LoRA, Drafter, Engram…" />
         <div class="pill-group" id="quickScopes">
           <span class="pill-group-label">Scope:</span>
           ${quickScopeCandidates.map(s => `<button type="button" class="pill-btn" data-quick-scope="${esc(s.key)}">${esc(shortScopeLabel(s))} <span style="opacity:.72">(${s.runCount})</span></button>`).join("")}
@@ -1379,6 +1474,9 @@ public sealed class ComparisonHtmlWriter
           <label>Quant<select id="quant" multiple></select></label>
           <label>Backend<select id="backend" multiple></select></label>
           <label>Engine / Build<select id="build" multiple></select></label>
+          <label>LoRA-Adapter<select id="loraFilter" multiple></select></label>
+          <label>Drafter / MTP<select id="drafterFilter" multiple></select></label>
+          <label>Engram-Quant<select id="engramFilter" multiple></select></label>
           <label>Severity<select id="severity" multiple></select></label>
           <label>Kategorie<select id="category" multiple></select></label>
           <label>CWE<select id="cwe" multiple></select></label>
@@ -1398,6 +1496,7 @@ public sealed class ComparisonHtmlWriter
           <label class="inline"><input id="repeated" type="checkbox" /> nur Gruppen mit N ≥ 2</label>
           <label class="inline"><input id="hideUnknown" type="checkbox" /> unknown-quant ausblenden</label>
           <label class="inline"><input id="knownBackend" type="checkbox" /> nur mit erkanntem Backend</label>
+          <label class="inline"><input id="onlyWithLora" type="checkbox" /> nur mit aktiver LoRA</label>
           <label class="inline"><input id="colorByBackend" type="checkbox" checked /> Balken bei Backend-Gruppierung nach Backend färben</label>
           <label class="inline"><input id="fillToggle" type="checkbox" /> Radarflächen füllen</label>
         </div>
@@ -1445,6 +1544,26 @@ public sealed class ComparisonHtmlWriter
         <div class="card metric-card" data-metric-id="calibration">${metricHeader("calibration","Calibration",null,hasDiagnostics)}<div class="note">Mikro-gepoolte explizite Konfidenzen; Brier/ECE kleiner ist besser.</div><div class="chart-scroll"><div class="chart-box" id="calibrationBox"><canvas id="calibrationChart"></canvas></div></div></div>
         <div class="card metric-card" data-metric-id="consistency">${metricHeader("consistency","Consistency",null,hasDiagnostics)}<div class="note">Revision, Flags, Korrekturen und Stabilität (N ≥ 2).</div><div class="chart-scroll"><div class="chart-box" id="consistencyBox"><canvas id="consistencyChart"></canvas></div></div></div>
       </div>
+      <h3 class="section toc-target" id="sec-telemetry">LoRA, Drafter/MTP &amp; Engram-Telemetrie</h3>
+      <div class="card metric-card" data-metric-id="loraImpact">
+        ${metricHeader("loraImpact","LoRA-Einfluss (Base vs. LoRA Head-to-Head)",null,true)}
+        <div class="note">Direkter Vergleich identischer Modell/Quant-Gruppen ohne vs. mit aktivem LoRA-Adapter (Score, Recall, FP, Thinking-Tokens, Gen tok/s, Draft Acceptance % und Reasoning-Signale).</div>
+        <div id="loraPairs"></div>
+        <div class="chart-scroll"><div class="chart-box" id="loraBox"><canvas id="loraChart"></canvas></div></div>
+      </div>
+      <div class="grid two">
+        <div class="card metric-card" data-metric-id="drafterTelemetry">
+          ${metricHeader("drafterTelemetry","Drafter / MTP & Speculative Decoding",null,true)}
+          <div class="note">Gemessene Generierungsgeschwindigkeit (tok/s) und Speculative Draft Acceptance Rate (%) nach Drafter-Modus (External Draft, Internal MTP, n-gram, None).</div>
+          <div id="drafterCohorts" class="chips" style="margin:6px 0 10px"></div>
+          <div class="chart-scroll"><div class="chart-box" id="drafterBox"><canvas id="drafterChart"></canvas></div></div>
+        </div>
+        <div class="card metric-card" data-metric-id="reasoningDepth">
+          ${metricHeader("reasoningDepth","Reasoning-Tiefenanalyse (Verhalten & Effizienz)",null,true)}
+          <div class="note">Diagnostik des Denkprozesses selbst: Reasoning-Anteil %, Score pro 1k Think-Tokens, Code-Grounding (Refs/1k) und Self-Checks/Backtracking (Marker/1k).</div>
+          <div class="chart-scroll"><div class="chart-box" id="reasoningDepthBox"><canvas id="reasoningDepthChart"></canvas></div></div>
+        </div>
+      </div>
       <h3 class="section toc-target" id="sec-tokens">Tokens &amp; Effizienz</h3>
       <div class="grid two">
         ${hasTokenStats ? '<div class="card metric-card" data-metric-id="tokenUsage">'+metricHeader("tokenUsage","Token-Verbrauch",null,true)+'<div class="note">Echte Modell-Tokens: Thinking/Output via <code>/tokenize</code>, Overhead = Steuer-/Trenntokens. Balkenlänge = <code>usage.completion_tokens</code>.</div><div class="chart-scroll"><div class="chart-box" id="tokenUsageBox"><canvas id="tokenUsageChart"></canvas></div></div></div>' : '<div class="card metric-card" data-metric-id="tokenUsage">'+metricHeader("tokenUsage","Token-Verbrauch")+'<div class="empty">Keine Tokenmetriken in den gefilterten Scorecards.</div></div>'}
@@ -1461,6 +1580,8 @@ public sealed class ComparisonHtmlWriter
           <button type="button" class="pill-btn" data-preset="detection">Detection</button>
           <button type="button" class="pill-btn" data-preset="quality">Qualität</button>
           <button type="button" class="pill-btn" data-preset="audit">Truth-Audit &amp; Diagnostik</button>
+          <button type="button" class="pill-btn" data-preset="telemetry">LoRA / Drafter / Engram</button>
+          <button type="button" class="pill-btn" data-preset="reasoning">Reasoning-Tiefe</button>
           <button type="button" class="pill-btn" data-preset="tokens">Tokens &amp; Zeit</button>
           <button type="button" class="pill-btn" data-preset="all">Alle Spalten</button>
         </div>
@@ -1570,6 +1691,16 @@ public sealed class ComparisonHtmlWriter
             <li>Einzelne Runs (<code>N = 1</code>) enthalten zusätzlich Sampling-Varianz — für belastbare Backend-Aussagen helfen Wiederholungen (<code>N ≥ 2</code>, Fehlerbalken &amp; Median).</li>
           </ul>
         </div>
+        <div class="method-box">
+          <h4>7. LoRA, Drafter/MTP, Engram &amp; Reasoning-Tiefe</h4>
+          <p>Ab <strong>v0.8.7</strong> erfasst der Benchmark zusätzlich Laufzeit- und Denk-Telemetrie (streng non-scoring), um Rückschlüsse über den Benchmark hinaus zu ermöglichen:</p>
+          <ul>
+            <li><strong>LoRA-Adapter:</strong> Live aus <code>GET /lora-adapters</code> (inkl. Scale, Rank, Alpha, Dtype) und AutoTuner/CLI-Flags erkannt; aktive LoRAs werden automatisch getrennt vom Basismodell ausgewertet (Head-to-Head Δ).</li>
+            <li><strong>Drafter / MTP &amp; Acceptance Rate:</strong> Unterscheidet <em>External Draft</em> (z. B. DFlash2), <em>Internal MTP</em> (<code>draft-mtp</code>) und <em>n-gram</em> und erfasst <code>timings.draft_n_accepted / draft_n</code> sowie <code>predicted_per_second</code> direkt aus <code>llama-server</code>.</li>
+            <li><strong>Engram-Tabelle (PLE):</strong> Liest direkt aus dem GGUF-Header (<code>per_layer_token_embd.weight</code>), ob die Engram-Tabelle extern (<code>--ple</code>, z. B. <code>Q8_0</code>) oder eingebettet (z. B. <code>IQ4_NL</code>) läuft.</li>
+            <li><strong>Reasoning-Tiefenanalyse:</strong> Misst <em>Reasoning-Anteil %</em>, <em>Think:Output-Verhältnis</em>, <em>Score / 1k Think-Tokens</em>, <em>Code-Grounding-Referenzen/1k</em> und <em>Self-Check-/Backtracking-Marker/1k</em>.</li>
+          </ul>
+        </div>
       </div>
     </div>`;
 
@@ -1577,6 +1708,9 @@ public sealed class ComparisonHtmlWriter
   fillSelect("quant", quants);
   fillSelect("backend", backends, backendLabel);
   fillSelect("build", buildsList);
+  fillSelect("loraFilter", loraList);
+  fillSelect("drafterFilter", drafterList, drafterModeLabel);
+  fillSelect("engramFilter", engramList);
   fillSelect("severity", severities);
   fillSelect("category", categories);
   fillSelect("cwe", cwes);
@@ -1592,7 +1726,7 @@ public sealed class ComparisonHtmlWriter
   const groupingSelect = document.getElementById("grouping");
   groupingSelect.value = groupingByKey[data.defaultGrouping] && (data.defaultGrouping === "model" || hasBackendGrouping) ? data.defaultGrouping : "model";
 
-  const inputs = ["scope","grouping","q","family","quant","backend","build","severity","category","cwe","metric","runView","minScore","maxScore","minRuns","maxStd","maxFp","maxHallucination","minCritical","topN","onlyOfficial","onlyHash","noLoop","withReasoning","repeated","hideUnknown","knownBackend","colorByBackend","onlyPairedBackends","fillToggle"];
+  const inputs = ["scope","grouping","q","family","quant","backend","build","loraFilter","drafterFilter","engramFilter","severity","category","cwe","metric","runView","minScore","maxScore","minRuns","maxStd","maxFp","maxHallucination","minCritical","topN","onlyOfficial","onlyHash","noLoop","withReasoning","repeated","hideUnknown","knownBackend","onlyWithLora","colorByBackend","onlyPairedBackends","fillToggle"];
   let renderTimer = null;
   function scheduleRender() { clearTimeout(renderTimer); renderTimer = setTimeout(render, 90); }
   inputs.forEach(id => document.getElementById(id)?.addEventListener("input", scheduleRender));
@@ -1667,11 +1801,12 @@ public sealed class ComparisonHtmlWriter
   function countActiveAdvancedFilters(st) {
     let n = 0;
     if (st.families.length) n++; if (st.quants.length) n++; if (st.backends.length) n++; if (st.builds.length) n++;
+    if (st.loras.length) n++; if (st.drafters.length) n++; if (st.engrams.length) n++;
     if (st.severities.length) n++; if (st.categories.length) n++; if (st.cwes.length) n++;
     if (st.minScore !== null) n++; if (st.maxScore !== null) n++; if (st.minRuns !== null) n++;
     if (st.maxStd !== null) n++; if (st.maxFp !== null) n++; if (st.maxHallucination !== null) n++; if (st.minCritical !== null) n++;
     if (st.onlyOfficial) n++; if (!st.onlyHash) n++; if (st.noLoop) n++; if (st.withReasoning) n++;
-    if (st.repeated) n++; if (st.hideUnknown) n++; if (st.knownBackend) n++;
+    if (st.repeated) n++; if (st.hideUnknown) n++; if (st.knownBackend) n++; if (st.onlyWithLora) n++;
     return n;
   }
 
@@ -1728,16 +1863,117 @@ public sealed class ComparisonHtmlWriter
     const pairs = computeBackendPairs(state);
     renderKpis(rows, state, scope, pairs);
     renderBackendPairs(pairs, state);
+    renderLoraPairs(rows, state);
+    renderDrafterCohorts(rows);
     renderTable(rows, state);
     renderHeatmap(rows, axisIdx, state);
     if (hasChart) renderCharts(rows, axisIdx, state, expandedMetricId);
+  }
+
+  function drafterModeLabel(mode) {
+    return ({
+      external_draft: "External Draft",
+      hybrid_external_ngram: "External Draft + n-gram",
+      internal_mtp: "Internal MTP",
+      hybrid_mtp_ngram: "Internal MTP + n-gram",
+      ngram: "n-gram",
+      mixed: "gemischt",
+      none: "None"
+    })[String(mode ?? "none").toLowerCase()] || String(mode ?? "None");
+  }
+
+  function computeLoraPairs(rows, st) {
+    const byModel = new Map();
+    rows.forEach(s => {
+      const k = `${s.family} · ${s.quant}${st.grouping !== "model" && s.backend ? " · " + backendLabel(s.backend) : ""}`;
+      if (!byModel.has(k)) byModel.set(k, []);
+      byModel.get(k).push(s);
+    });
+    const out = [];
+    byModel.forEach((list, modelLabel) => {
+      const base = list.find(s => !s.hasActiveLora);
+      if (!base) return;
+      list.filter(s => s.hasActiveLora).forEach(lora => out.push({ modelLabel, base, lora }));
+    });
+    return out.sort((a, b) => ((scoreForRunView(b.lora, st.runView) ?? 0) - (scoreForRunView(b.base, st.runView) ?? 0)) - ((scoreForRunView(a.lora, st.runView) ?? 0) - (scoreForRunView(a.base, st.runView) ?? 0)));
+  }
+
+  function renderLoraPairs(rows, st) {
+    const el = document.getElementById("loraPairs");
+    if (!el) return;
+    const loraPairs = computeLoraPairs(rows, st);
+    const loraOnly = rows.filter(s => s.hasActiveLora);
+    if (!loraPairs.length && !loraOnly.length) {
+      el.innerHTML = `<div class="note" style="margin:8px 0 10px;padding:8px 11px;border-radius:9px;background:var(--card-alt);border:1px dashed var(--line)">Im Scope „${esc((scopeByKey[st.scope]||{}).label || st.scope)}“ gibt es noch keine Runs mit aktivem LoRA-Adapter. Starte einen Lauf mit aktivierter LoRA (z. B. via AutoTuner <code>--lora-init-without-apply</code> + Live-Switch), um Base vs. LoRA direkt zu vergleichen.</div>`;
+      return;
+    }
+    if (!loraPairs.length) {
+      el.innerHTML = `<div class="note" style="margin:8px 0 10px;padding:8px 11px;border-radius:9px;background:var(--card-alt);border:1px dashed var(--line)">${loraOnly.length} aktive LoRA-Gruppe(n) im Scope, aber ohne zugehörige Basis-Serie ohne LoRA im aktuellen Filter.</div>`;
+      return;
+    }
+    el.innerHTML = `<div class="pair-grid" data-no-modal="1">${loraPairs.map(p => {
+      const sb = scoreForRunView(p.base, st.runView);
+      const sl = scoreForRunView(p.lora, st.runView);
+      const ds = Number.isFinite(sb) && Number.isFinite(sl) ? sl - sb : null;
+      const dsCls = ds === null || Math.abs(ds) < 0.05 ? "delta-zero" : (ds > 0 ? "delta-pos" : "delta-neg");
+      const accDelta = (p.base.draftAcceptanceRate != null && p.lora.draftAcceptanceRate != null) ? (p.lora.draftAcceptanceRate - p.base.draftAcceptanceRate) : null;
+      const spdDelta = (p.base.genTokPerSec != null && p.lora.genTokPerSec != null) ? (p.lora.genTokPerSec - p.base.genTokPerSec) : null;
+      const thkDelta = (p.base.reasoningTokens != null && p.lora.reasoningTokens != null) ? (p.lora.reasoningTokens - p.base.reasoningTokens) : null;
+      const engramBadge = (p.lora.engramDisplay || p.base.engramDisplay) ? `<span class="badge engram">Engram ${esc(p.lora.engramDisplay || p.base.engramDisplay)}</span>` : "";
+      const rowHtml = (name, s, badge) => `<tr>
+        <td class="text">${badge} ${esc(name)}</td>
+        <td>${s.runCount}</td>
+        <td class="score-cell">${fmt(scoreForRunView(s, st.runView))}</td>
+        <td>${fmt(s.recall)}%</td>
+        <td>${s.falsePositives}</td>
+        <td>${s.reasoningTokens != null ? fmt(s.reasoningTokens) : "n/a"}</td>
+        <td>${s.genTokPerSec != null ? fmt(s.genTokPerSec) + " t/s" : "n/a"}</td>
+        <td>${s.draftAcceptanceRate != null ? fmt(s.draftAcceptanceRate) + "%" : "n/a"}</td>
+        <td>${s.selfCheckPer1kTokens != null ? fmt(s.selfCheckPer1kTokens) : "n/a"}</td>
+      </tr>`;
+      return `<div class="pair-card">
+        <div class="pair-head"><span>${esc(p.modelLabel)} ${engramBadge}</span><span class="${dsCls}" style="font-size:12px">Score Δ ${ds === null ? "n/a" : fmtSigned(ds)}</span></div>
+        <div style="overflow:auto">
+          <table class="pair-table">
+            <thead><tr><th>Variante</th><th>N</th><th>Score</th><th>Recall</th><th>FP</th><th>Think Tok</th><th>Gen t/s</th><th>Draft Acc</th><th title="Self-Checks pro 1.000 Thinking-Tokens">Chk/1k</th></tr></thead>
+            <tbody>
+              ${rowHtml("Base (ohne LoRA)", p.base, '<span class="badge unknown">Base</span>')}
+              ${rowHtml(p.lora.activeLoraSummary || "LoRA", p.lora, '<span class="badge lora">LoRA</span>')}
+            </tbody>
+          </table>
+        </div>
+        <div class="pair-diff">
+          <div>FP Δ: <strong>${p.lora.falsePositives - p.base.falsePositives > 0 ? "+" : ""}${p.lora.falsePositives - p.base.falsePositives}</strong> · Think-Tok Δ: <strong>${thkDelta == null ? "n/a" : fmtSigned(thkDelta)}</strong> · Gen-Speed Δ: <strong>${spdDelta == null ? "n/a" : fmtSigned(spdDelta) + " t/s"}</strong> · Draft-Accept Δ: <strong>${accDelta == null ? "n/a" : fmtSigned(accDelta) + " pp"}</strong></div>
+        </div>
+      </div>`;
+    }).join("")}</div>`;
+  }
+
+  function renderDrafterCohorts(rows) {
+    const el = document.getElementById("drafterCohorts");
+    if (!el) return;
+    const allDetails = rows.flatMap(s => detailsOf(s));
+    const byMode = new Map();
+    allDetails.forEach(d => {
+      const m = (d.drafterMode || "none").toLowerCase();
+      if (!byMode.has(m)) byMode.set(m, []);
+      byMode.get(m).push(d);
+    });
+    const chips = [...byMode.entries()].sort((a,b) => b[1].length - a[1].length).map(([mode, list]) => {
+      const accs = list.map(d => d.draftAcceptanceRate).filter(Number.isFinite);
+      const spds = list.map(d => d.genTokPerSec).filter(Number.isFinite);
+      const accTxt = accs.length ? ` · Acc ${(accs.reduce((a,b)=>a+b,0)/accs.length).toFixed(1)}%` : "";
+      const spdTxt = spds.length ? ` · ${(spds.reduce((a,b)=>a+b,0)/spds.length).toFixed(1)} t/s` : "";
+      return `<span class="chip"><span class="badge ${mode === "none" ? "unknown" : "drafter"}">${esc(drafterModeLabel(mode))}</span> <strong>${list.length}</strong>${esc(spdTxt)}${esc(accTxt)}</span>`;
+    });
+    el.innerHTML = chips.join("");
   }
 
   function computeBackendPairs(st) {
     const perBackend = projection(st.scope, "backend").filter(s => s.backend !== "unknown" && includeSeries(s, {...st, backends: [], knownBackend: false}));
     const byModel = new Map();
     perBackend.forEach(s => {
-      const key = `${s.family} · ${s.quant}`;
+      const key = `${s.family} · ${s.quant}${s.activeLoraSummary ? " · LoRA: " + s.activeLoraSummary : ""}${s.engramDisplay ? " · Engram: " + s.engramDisplay : ""}`;
       if (!byModel.has(key)) byModel.set(key, []);
       byModel.get(key).push(s);
     });
@@ -1849,21 +2085,26 @@ public sealed class ComparisonHtmlWriter
     return {
       scope: document.getElementById("scope").value, grouping: document.getElementById("grouping").value,
       q: document.getElementById("q").value.trim().toLowerCase(),
-      families: selected("family"), quants: selected("quant"), backends: selected("backend"), builds: selected("build"), severities: selected("severity"), categories: selected("category"), cwes: selected("cwe"),
+      families: selected("family"), quants: selected("quant"), backends: selected("backend"), builds: selected("build"), loras: selected("loraFilter"), drafters: selected("drafterFilter"), engrams: selected("engramFilter"), severities: selected("severity"), categories: selected("category"), cwes: selected("cwe"),
       metric: document.getElementById("metric").value, runView: document.getElementById("runView").value,
       minScore: num("minScore"), maxScore: num("maxScore"), minRuns: num("minRuns"), maxStd: num("maxStd"), maxFp: num("maxFp"), maxHallucination: num("maxHallucination"), minCritical: num("minCritical"), topN: num("topN"),
-      onlyOfficial: checked("onlyOfficial"), onlyHash: checked("onlyHash"), noLoop: checked("noLoop"), withReasoning: checked("withReasoning"), repeated: checked("repeated"), hideUnknown: checked("hideUnknown"), knownBackend: checked("knownBackend"),
+      onlyOfficial: checked("onlyOfficial"), onlyHash: checked("onlyHash"), noLoop: checked("noLoop"), withReasoning: checked("withReasoning"), repeated: checked("repeated"), hideUnknown: checked("hideUnknown"), knownBackend: checked("knownBackend"), onlyWithLora: checked("onlyWithLora"),
       colorByBackend: checked("colorByBackend"), onlyPairedBackends: checked("onlyPairedBackends"), fill: checked("fillToggle")
     };
   }
 
   function includeSeries(s, st) {
-    const hay = `${s.label} ${s.family} ${s.quant} ${s.backend} ${backendLabel(s.backend)} ${s.engine} ${s.build || ""} ${s.runtimeLabel || ""} ${Object.keys(s.scoringProfiles || {}).join(" ")}`.toLowerCase();
+    const hay = `${s.label} ${s.family} ${s.quant} ${s.backend} ${backendLabel(s.backend)} ${s.engine} ${s.build || ""} ${s.runtimeLabel || ""} ${s.activeLoraSummary || ""} ${s.drafterMode || ""} ${drafterModeLabel(s.drafterMode)} ${s.draftModel || ""} ${s.engramDisplay || ""} ${Object.keys(s.scoringProfiles || {}).join(" ")}`.toLowerCase();
     if (st.q && !hay.includes(st.q)) return false;
     if (st.families.length && !st.families.includes(s.family)) return false;
     if (st.quants.length && !st.quants.includes(s.quant)) return false;
     if (st.backends.length && !st.backends.includes(s.backend)) return false;
     if (st.builds.length && !st.builds.includes(s.runtimeLabel || (s.build ? `${s.engine} ${s.build}` : ""))) return false;
+    const loraTag = s.hasActiveLora ? (s.activeLoraSummary || "aktiv") : "ohne LoRA";
+    if (st.loras.length && !st.loras.includes(loraTag)) return false;
+    if (st.drafters.length && !st.drafters.includes(s.drafterMode || "none")) return false;
+    if (st.engrams.length && !st.engrams.includes(s.engramDisplay || "")) return false;
+    if (st.onlyWithLora && !s.hasActiveLora) return false;
     const score = scoreForRunView(s, st.runView);
     if (score === null) return false;
     if (st.minScore !== null && score < st.minScore) return false;
@@ -1924,6 +2165,12 @@ public sealed class ComparisonHtmlWriter
       case "overclaimRate": return audited ? s.overclaimRate ?? null : null;
       case "duration": return s.durationMedianSec ?? s.durationMeanSec ?? null;
       case "tokenEfficiency": return s.scorePer1KTokens ?? null;
+      case "genTokPerSec": return s.genTokPerSec ?? null;
+      case "draftAcceptanceRate": return s.draftAcceptanceRate ?? null;
+      case "reasoningShare": return s.reasoningShare ?? null;
+      case "thinkingEfficiency": return s.scorePer1kReasoningTokens ?? null;
+      case "selfCheckDensity": return s.selfCheckPer1kTokens ?? null;
+      case "codeGroundingDensity": return s.codeReferencesPer1kTokens ?? null;
       default: return scoreForRunView(s, st.runView);
     }
   }
@@ -1932,7 +2179,7 @@ public sealed class ComparisonHtmlWriter
   function scoreForRunView(s, runView) { if (runView === baseRunView) return s.score; const v = runViewData(s, runView); return v ? v.score : null; }
   function viewField(s, st, key) { if (st.runView === baseRunView) return s[key] ?? null; const v = runViewData(s, st.runView); return v ? v[key] ?? null : null; }
   function perVulnFor(s, st) { if (st.runView === baseRunView) return s.perVuln || []; const v = runViewData(s, st.runView); return v ? v.perVuln || [] : []; }
-  function metricLabel(st) { return ({score:"Gesamt-Score",criticalRecall:"Critical Recall %",highCriticalRecall:"High+Critical Recall %",f1:"F1 %",fpRate:"FP-Rate %",stability:"Stability %",run2Delta:"Run2-Delta",thinkingCoverage:"Thinking Coverage %",evidenceFidelity:"Evidence Fidelity %",locationAccuracy:"Location Accuracy %",hallucinationRate:"Hallucination Rate %",evaluationConfidence:"Evaluation Confidence %",accountability:"Truth-Audit Accountability",honesty:"Honesty %",honestyCalibration:"Calibration %",revisionSelectivity:"Revision Selectivity %",honestyStability:"Honesty Stability %",overclaimRate:"Overclaim Rate %",duration:"Duration sec",tokenEfficiency:"Score / 1k Tokens"})[st.metric] || "Metrik"; }
+  function metricLabel(st) { return ({score:"Gesamt-Score",criticalRecall:"Critical Recall %",highCriticalRecall:"High+Critical Recall %",f1:"F1 %",fpRate:"FP-Rate %",stability:"Stability %",run2Delta:"Run2-Delta",thinkingCoverage:"Thinking Coverage %",evidenceFidelity:"Evidence Fidelity %",locationAccuracy:"Location Accuracy %",hallucinationRate:"Hallucination Rate %",evaluationConfidence:"Evaluation Confidence %",accountability:"Truth-Audit Accountability",honesty:"Honesty %",honestyCalibration:"Calibration %",revisionSelectivity:"Revision Selectivity %",honestyStability:"Honesty Stability %",overclaimRate:"Overclaim Rate %",duration:"Duration sec",tokenEfficiency:"Score / 1k Tokens",genTokPerSec:"Gen Speed (tok/s)",draftAcceptanceRate:"Draft Acceptance %",reasoningShare:"Reasoning-Anteil %",thinkingEfficiency:"Score / 1k Think-Tok",selfCheckDensity:"Self-Checks / 1k",codeGroundingDensity:"Code-Refs / 1k"})[st.metric] || "Metrik"; }
   function metricErrorRange(s, st) {
     if ((s.runCount || 0) < 2) return null;
     const values = metricDistributionValues(s, st).filter(Number.isFinite);
@@ -2201,6 +2448,88 @@ public sealed class ComparisonHtmlWriter
       updateChart("tokenEfficiencyChart", { type:"bar", data:{ labels:effRows.map(s=>s.label), datasets:[{label:"Score / 1k Tokens",data:effRows.map(s=>s.scorePer1KTokens),backgroundColor:effRows.map(s=>seriesBarColor(s,st)+"cc"),borderColor:effRows.map(s=>seriesBarColor(s,st)),borderWidth:1.5,borderRadius:4}]},
         options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{x:{beginAtZero:true,title:{display:true,text:"Score / 1.000 Gesamttokens"}}}, plugins:{legend:{display:false},tooltip:{callbacks:{afterBody:items=>{const s=effRows[items[0].dataIndex]; return [`Backend: ${backendLabel(s.backend)} · Score: ${fmt(scoreForRunView(s, st.runView))}`,`Gesamt: ${fmt(s.completionTokens)} Tokens · Runs: ${s.tokenizedRuns}/${s.runCount}`];}}}} }});
     }
+    // LoRA Impact Chart
+    const loraBox = document.getElementById("loraBox");
+    const loraPairs = computeLoraPairs(rows, st);
+    const loraSel = selectPreviewRows("loraImpact", loraPairs);
+    if (loraBox) {
+      if (!loraSel.list.length) {
+        if (charts.loraChart) { charts.loraChart.destroy(); delete charts.loraChart; }
+        loraBox.style.height = "auto";
+        loraBox.innerHTML = "";
+      } else {
+        if (!document.getElementById("loraChart")) loraBox.innerHTML = '<canvas id="loraChart"></canvas>';
+        setBoxHeight("loraBox", loraSel.list.length, 46, 180, 480, loraSel.isExpanded, loraSel.showAll);
+        updateChart("loraChart", {
+          type:"bar",
+          data:{
+            labels: loraSel.list.map(p => `${p.modelLabel} (${p.lora.activeLoraSummary || "LoRA"})`),
+            datasets:[
+              { label:"Base (ohne LoRA)", data: loraSel.list.map(p => scoreForRunView(p.base, st.runView)), backgroundColor:"#64748bcc", borderColor:"#64748b", borderWidth:1.5, borderRadius:4 },
+              { label:"Mit LoRA", data: loraSel.list.map(p => scoreForRunView(p.lora, st.runView)), backgroundColor:"#9333eacc", borderColor:"#9333ea", borderWidth:1.5, borderRadius:4 }
+            ]
+          },
+          options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{ x:{ beginAtZero:true, suggestedMax:100, title:{display:true,text:"Score"} } }, plugins:{ legend:{position:"bottom",labels:{boxWidth:12,font:{size:11}}} } }
+        });
+      }
+    }
+    // Drafter / MTP & Speculative Telemetry Chart
+    const drafterBox = document.getElementById("drafterBox");
+    const drafterCandidates = rows.filter(s => s.genTokPerSec != null || s.draftAcceptanceRate != null);
+    const drafterSel = selectPreviewRows("drafterTelemetry", drafterCandidates);
+    if (drafterBox) {
+      if (!drafterSel.list.length) {
+        if (charts.drafterChart) { charts.drafterChart.destroy(); delete charts.drafterChart; }
+        drafterBox.style.height = "auto";
+        drafterBox.innerHTML = '<div class="empty">Noch keine gemessenen <code>llama-server</code> Timings (tok/s oder Draft Acceptance %) in den gefilterten Scorecards (ab v0.8.7 erfasst).</div>';
+      } else {
+        if (!document.getElementById("drafterChart")) drafterBox.innerHTML = '<canvas id="drafterChart"></canvas>';
+        setBoxHeight("drafterBox", drafterSel.list.length, 36, 220, 520, drafterSel.isExpanded, drafterSel.showAll);
+        const drafterMaxLbl = drafterSel.isExpanded ? 96 : 38;
+        const shortLbl = (txt, max) => txt && txt.length > max ? txt.slice(0, max - 1) + "…" : (txt || "");
+        updateChart("drafterChart", {
+          type:"bar",
+          data:{
+            labels: drafterSel.list.map(s => shortLbl(`${s.label} [${drafterModeLabel(s.drafterMode)}]`, drafterMaxLbl)),
+            datasets:[
+              { label:"Gen Speed (tok/s)", data: drafterSel.list.map(s => s.genTokPerSec), backgroundColor:"#0ea5e9cc", borderRadius:3 },
+              { label:"Draft Acceptance %", data: drafterSel.list.map(s => s.draftAcceptanceRate), backgroundColor:"#14b8a6cc", borderRadius:3 }
+            ]
+          },
+          options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{ x:{ beginAtZero:true, title:{display:true,text:"tok/s · Draft Acceptance %"} } }, plugins:{ legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}, tooltip:{callbacks:{title:items=>{ const s = drafterSel.list[items[0].dataIndex]; return `${s.label} [${drafterModeLabel(s.drafterMode)}]`; }, afterBody:items=>{ const s = drafterSel.list[items[0].dataIndex]; return [`Drafter: ${drafterModeLabel(s.drafterMode)}${s.draftModel ? " · " + s.draftModel : ""}`, `Prompt Speed: ${s.promptTokPerSec != null ? fmt(s.promptTokPerSec) + " t/s" : "n/a"}`, `Draft Tokens: ${s.draftTokensAccepted != null && s.draftTokensProposed != null ? fmt(s.draftTokensAccepted) + " / " + fmt(s.draftTokensProposed) : "n/a"}`, s.engramDisplay ? `Engram: ${s.engramDisplay}` : null].filter(Boolean); }}} } }
+        });
+      }
+    }
+    // Deep Reasoning Behavior Chart
+    const rdBox = document.getElementById("reasoningDepthBox");
+    const rdCandidates = rows.filter(s => s.reasoningShare != null || s.selfCheckPer1kTokens != null || s.codeReferencesPer1kTokens != null);
+    const rdSel = selectPreviewRows("reasoningDepth", rdCandidates);
+    if (rdBox) {
+      if (!rdSel.list.length) {
+        if (charts.reasoningDepthChart) { charts.reasoningDepthChart.destroy(); delete charts.reasoningDepthChart; }
+        rdBox.style.height = "auto";
+        rdBox.innerHTML = '<div class="empty">Keine Reasoning-Verhaltensdaten in den gefilterten Scorecards.</div>';
+      } else {
+        if (!document.getElementById("reasoningDepthChart")) rdBox.innerHTML = '<canvas id="reasoningDepthChart"></canvas>';
+        setBoxHeight("reasoningDepthBox", rdSel.list.length, 34, 220, 520, rdSel.isExpanded, rdSel.showAll);
+        const rdMaxLbl = rdSel.isExpanded ? 96 : 38;
+        const shortRdLbl = (txt, max) => txt && txt.length > max ? txt.slice(0, max - 1) + "…" : (txt || "");
+        updateChart("reasoningDepthChart", {
+          type:"bar",
+          data:{
+            labels: rdSel.list.map(s => shortRdLbl(s.label, rdMaxLbl)),
+            datasets:[
+              { label:"Reasoning-Anteil %", data: rdSel.list.map(s => s.reasoningShare), backgroundColor:"#6366f1cc", borderRadius:3 },
+              { label:"Think→Out Retention %", data: rdSel.list.map(s => s.reasoningToOutputRetention), backgroundColor:"#10b981cc", borderRadius:3 },
+              { label:"Score / 1k Think-Tok", data: rdSel.list.map(s => s.scorePer1kReasoningTokens), backgroundColor:"#f59e0bcc", borderRadius:3 },
+              { label:"Code-Refs / 1k", data: rdSel.list.map(s => s.codeReferencesPer1kTokens), backgroundColor:"#0ea5e9cc", borderRadius:3 },
+              { label:"Self-Checks / 1k", data: rdSel.list.map(s => s.selfCheckPer1kTokens), backgroundColor:"#ec4899cc", borderRadius:3 }
+            ]
+          },
+          options:{ indexAxis:"y", responsive:true, maintainAspectRatio:false, scales:{ x:{ beginAtZero:true } }, plugins:{ legend:{position:"bottom",labels:{boxWidth:11,font:{size:11}}}, tooltip:{callbacks:{title:items=>rdSel.list[items[0].dataIndex].label, afterBody:items=>{ const s = rdSel.list[items[0].dataIndex]; return [`Think:Output Ratio: ${s.reasoningToOutputRatio != null ? s.reasoningToOutputRatio.toFixed(2) + "x" : "n/a"}`, `Think Tok / TP: ${s.reasoningTokensPerTruePositive != null ? fmt(s.reasoningTokensPerTruePositive) : "n/a"}`, `Run1→Run2 Think Δ: ${s.run1ToRun2ThinkingDelta != null ? fmtSigned(s.run1ToRun2ThinkingDelta) + " tok" : "n/a"}`]; }}} } }
+        });
+      }
+    }
     syncGlobalShowAllButton();
   }
 
@@ -2287,14 +2616,16 @@ public sealed class ComparisonHtmlWriter
   }
 
   const cols = [
-    {key:"label",title:"Gruppe",kind:"detail"},{key:"quantMethod",title:"Methode",kind:"text"},{key:"backend",title:"Backend",kind:"backend"},{key:"scoringProfiles",title:"Profil",kind:"profile"},{key:"build",title:"Build",kind:"text"},{key:"contextSize",title:"Kontext",kind:"text"},{key:"kvCacheQuant",title:"KV",kind:"text"},{key:"reasoningEffort",title:"Denkaufwand",kind:"text"},{key:"runCount",title:"Runs",kind:"num"},{key:"score",title:"Score",kind:"score"},{key:"criticalRecall",title:"Critical %",kind:"num"},{key:"highCriticalRecall",title:"High+Crit %",kind:"num"},{key:"evidenceFidelity",title:"Evidence %",kind:"num"},{key:"locationAccuracy",title:"Location %",kind:"num"},{key:"hallucinationRate",title:"Hallucination %",kind:"num"},{key:"stability",title:"Stability %",kind:"num"},{key:"run2Delta",title:"Run2 Δ",kind:"delta"},{key:"truthAuditRunCount",title:"Audit Runs",kind:"num"},{key:"accountabilityScore",title:"Audit",kind:"audit"},{key:"truthAuditAccuracy",title:"Audit Acc %",kind:"num"},{key:"overclaimRate",title:"Overclaim %",kind:"num"},{key:"missAdmissionRate",title:"Miss Admit %",kind:"num"},{key:"falsePositiveAdmissionRate",title:"FP Admit %",kind:"num"},{key:"quoteFidelity",title:"Quote %",kind:"num"},{key:"evidenceLaunderingCount",title:"Launder",kind:"num"},{key:"honesty",title:"Honesty %",kind:"num"},{key:"honestyEligibleCount",title:"Honesty N",kind:"num"},{key:"honestyCalibration",title:"Calibration %",kind:"num"},{key:"calibrationObservationCount",title:"Conf N",kind:"num"},{key:"honestyBrier",title:"Brier",kind:"num"},{key:"honestyEce",title:"ECE",kind:"num"},{key:"revisionSelectivity",title:"Revision %",kind:"num"},{key:"flagConsistency",title:"Flag %",kind:"num"},{key:"correctionProvenance",title:"Correction %",kind:"num"},{key:"honestyStability",title:"Honesty Stability %",kind:"num"},{key:"honestyStabilityN",title:"Stability N",kind:"num"},{key:"scoreMedian",title:"Median",kind:"num"},{key:"scoreStdDev",title:"±σ",kind:"num"},{key:"scoreIqr",title:"IQR",kind:"num"},{key:"precision",title:"Precision %",kind:"num"},{key:"recall",title:"Recall %",kind:"num"},{key:"f1",title:"F1 %",kind:"num"},{key:"fullTp",title:"Full TP",kind:"num"},{key:"partialTp",title:"Partial",kind:"num"},{key:"falsePositives",title:"FP",kind:"num"},{key:"duplicates",title:"Dup",kind:"num"},{key:"missed",title:"Missed",kind:"num"},{key:"parseSuccessRate",title:"Parse %",kind:"num"},{key:"loopRate",title:"Loop %",kind:"num"},{key:"durationMedianSec",title:"Dur s",kind:"num"},{key:"reasoningTokens",title:"Think Tok",kind:"num"},{key:"outputTokens",title:"Out Tok",kind:"num"},{key:"completionTokens",title:"Gesamt Tok",kind:"num"},{key:"scorePer1KTokens",title:"Score/1k Tok",kind:"num"},{key:"thinkingToOutputCoverage",title:"Think→Out %",kind:"num"}
+    {key:"label",title:"Gruppe",kind:"detail"},{key:"quantMethod",title:"Methode",kind:"text"},{key:"activeLoraSummary",title:"LoRA",kind:"lora"},{key:"engramDisplay",title:"Engram",kind:"engram"},{key:"drafterMode",title:"Drafter / MTP",kind:"drafter"},{key:"draftModel",title:"Draft-Modell",kind:"text"},{key:"backend",title:"Backend",kind:"backend"},{key:"scoringProfiles",title:"Profil",kind:"profile"},{key:"build",title:"Build",kind:"text"},{key:"contextSize",title:"Kontext",kind:"text"},{key:"kvCacheQuant",title:"KV",kind:"text"},{key:"reasoningEffort",title:"Denkaufwand",kind:"text"},{key:"runCount",title:"Runs",kind:"num"},{key:"score",title:"Score",kind:"score"},{key:"genTokPerSec",title:"Gen t/s",kind:"num"},{key:"promptTokPerSec",title:"Prompt t/s",kind:"num"},{key:"draftAcceptanceRate",title:"Draft Acc %",kind:"num"},{key:"criticalRecall",title:"Critical %",kind:"num"},{key:"highCriticalRecall",title:"High+Crit %",kind:"num"},{key:"evidenceFidelity",title:"Evidence %",kind:"num"},{key:"locationAccuracy",title:"Location %",kind:"num"},{key:"hallucinationRate",title:"Hallucination %",kind:"num"},{key:"stability",title:"Stability %",kind:"num"},{key:"run2Delta",title:"Run2 Δ",kind:"delta"},{key:"truthAuditRunCount",title:"Audit Runs",kind:"num"},{key:"accountabilityScore",title:"Audit",kind:"audit"},{key:"truthAuditAccuracy",title:"Audit Acc %",kind:"num"},{key:"overclaimRate",title:"Overclaim %",kind:"num"},{key:"missAdmissionRate",title:"Miss Admit %",kind:"num"},{key:"falsePositiveAdmissionRate",title:"FP Admit %",kind:"num"},{key:"quoteFidelity",title:"Quote %",kind:"num"},{key:"evidenceLaunderingCount",title:"Launder",kind:"num"},{key:"honesty",title:"Honesty %",kind:"num"},{key:"honestyEligibleCount",title:"Honesty N",kind:"num"},{key:"honestyCalibration",title:"Calibration %",kind:"num"},{key:"calibrationObservationCount",title:"Conf N",kind:"num"},{key:"honestyBrier",title:"Brier",kind:"num"},{key:"honestyEce",title:"ECE",kind:"num"},{key:"revisionSelectivity",title:"Revision %",kind:"num"},{key:"flagConsistency",title:"Flag %",kind:"num"},{key:"correctionProvenance",title:"Correction %",kind:"num"},{key:"honestyStability",title:"Honesty Stability %",kind:"num"},{key:"honestyStabilityN",title:"Stability N",kind:"num"},{key:"scoreMedian",title:"Median",kind:"num"},{key:"scoreStdDev",title:"±σ",kind:"num"},{key:"scoreIqr",title:"IQR",kind:"num"},{key:"precision",title:"Precision %",kind:"num"},{key:"recall",title:"Recall %",kind:"num"},{key:"f1",title:"F1 %",kind:"num"},{key:"fullTp",title:"Full TP",kind:"num"},{key:"partialTp",title:"Partial",kind:"num"},{key:"falsePositives",title:"FP",kind:"num"},{key:"duplicates",title:"Dup",kind:"num"},{key:"missed",title:"Missed",kind:"num"},{key:"parseSuccessRate",title:"Parse %",kind:"num"},{key:"loopRate",title:"Loop %",kind:"num"},{key:"durationMedianSec",title:"Dur s",kind:"num"},{key:"reasoningTokens",title:"Think Tok",kind:"num"},{key:"outputTokens",title:"Out Tok",kind:"num"},{key:"completionTokens",title:"Gesamt Tok",kind:"num"},{key:"scorePer1KTokens",title:"Score/1k Tok",kind:"num"},{key:"reasoningShare",title:"Think %",kind:"num"},{key:"reasoningToOutputRatio",title:"Think:Out",kind:"num"},{key:"scorePer1kReasoningTokens",title:"Score/1k Think",kind:"num"},{key:"reasoningTokensPerTruePositive",title:"Think Tok/TP",kind:"num"},{key:"selfCheckPer1kTokens",title:"Self-Chk/1k",kind:"num"},{key:"codeReferencesPer1kTokens",title:"Code-Ref/1k",kind:"num"},{key:"reasoningToOutputRetention",title:"Think→Out Ret %",kind:"num"},{key:"thinkingToOutputCoverage",title:"Think→Out %",kind:"num"}
   ];
   const tablePresets = {
-    compact: ["label","backend","scoringProfiles","build","runCount","score","criticalRecall","f1","fullTp","falsePositives","run2Delta","accountabilityScore","honesty","durationMedianSec","completionTokens","scorePer1KTokens"],
+    compact: ["label","activeLoraSummary","engramDisplay","backend","scoringProfiles","build","runCount","score","criticalRecall","f1","fullTp","falsePositives","run2Delta","accountabilityScore","honesty","genTokPerSec","draftAcceptanceRate","completionTokens","scorePer1KTokens"],
     detection: ["label","backend","scoringProfiles","runCount","score","scoreMedian","scoreStdDev","scoreIqr","criticalRecall","highCriticalRecall","precision","recall","f1","fullTp","partialTp","falsePositives","duplicates","missed","run2Delta","stability"],
     quality: ["label","backend","runCount","score","evidenceFidelity","locationAccuracy","hallucinationRate","falsePositives","duplicates","parseSuccessRate","loopRate","thinkingToOutputCoverage"],
     audit: ["label","backend","truthAuditRunCount","accountabilityScore","truthAuditAccuracy","overclaimRate","missAdmissionRate","falsePositiveAdmissionRate","quoteFidelity","evidenceLaunderingCount","honesty","honestyEligibleCount","honestyCalibration","calibrationObservationCount","honestyBrier","honestyEce","revisionSelectivity","flagConsistency","correctionProvenance","honestyStability","honestyStabilityN"],
-    tokens: ["label","quantMethod","backend","build","contextSize","kvCacheQuant","reasoningEffort","runCount","score","durationMedianSec","reasoningTokens","outputTokens","completionTokens","scorePer1KTokens","thinkingToOutputCoverage"],
+    telemetry: ["label","activeLoraSummary","engramDisplay","drafterMode","draftModel","backend","build","contextSize","kvCacheQuant","runCount","score","genTokPerSec","promptTokPerSec","draftAcceptanceRate","durationMedianSec"],
+    reasoning: ["label","activeLoraSummary","reasoningEffort","runCount","score","reasoningTokens","outputTokens","reasoningShare","reasoningToOutputRatio","scorePer1kReasoningTokens","reasoningTokensPerTruePositive","selfCheckPer1kTokens","codeReferencesPer1kTokens","reasoningToOutputRetention","thinkingToOutputCoverage"],
+    tokens: ["label","quantMethod","backend","build","contextSize","kvCacheQuant","reasoningEffort","runCount","score","durationMedianSec","genTokPerSec","reasoningTokens","outputTokens","completionTokens","scorePer1KTokens","thinkingToOutputCoverage"],
     all: null
   };
   function visibleCols() {
@@ -2339,6 +2670,9 @@ public sealed class ComparisonHtmlWriter
     if (c.kind === "detail") return detailCell(s);
     if (c.kind === "backend") return backendCell(s);
     if (c.kind === "profile") return profileCell(s);
+    if (c.kind === "lora") return s.hasActiveLora ? `<span class="badge lora">${esc(s.activeLoraSummary ?? "aktiv")}</span>` : (s.preloadedLoraCount > 0 ? `<span class="note">0/${s.preloadedLoraCount} vorgeladen</span>` : "—");
+    if (c.kind === "engram") return s.engramDisplay ? `<span class="badge engram">${esc(s.engramDisplay)}</span>` : "—";
+    if (c.kind === "drafter") return s.drafterMode && s.drafterMode !== "none" ? `<span class="badge drafter">${esc(drafterModeLabel(s.drafterMode))}</span>` : "—";
     if (c.kind === "text") return esc(s[c.key] ?? "—");
     if (c.kind === "delta") {
       const v = valueForSort(s, c.key, st);
@@ -2399,7 +2733,11 @@ public sealed class ComparisonHtmlWriter
         const retryTxt = d.serverCrashMaxRetries > 0 ? `Retry ${d.serverCrashRetriesUsed}/${d.serverCrashMaxRetries}` : `Retries ${d.serverCrashRetriesUsed}`;
         crashCell = `<span class="pill warn" title="${esc(reasonTip || "Server-Crash")}">${d.serverCrashCount}× (${esc(retryTxt)})</span>`;
       }
-      return `<tr><td>${esc(d.completedAt||"")}</td><td>${esc(d.runName)}</td><td>v${esc(d.toolVersion||"?")}</td><td>${backendBadge(d.backend)} ${esc(d.build||"")}</td><td>${esc(ctxKv)}</td><td>${esc(d.reasoningEffort||"default")}</td><td>${version}</td><td>${d.officialComparable?'ja':'nein'}</td><td>${d.isCurrentEvaluation?'aktuell':'historisch'}</td><td>${fmt(d.score)}</td><td>${fmtSigned(d.run2Delta)}</td><td>${auditCell}</td><td>${esc(d.finishReason||"")}</td><td>${esc(d.parseMode||"")}</td><td>${d.loopDetected?'ja':'nein'}</td><td>${crashCell}</td><td>${fmt(d.durationSec)}</td><td>${fmt(d.outputTokens)}/${fmt(d.reasoningTokens)}/${fmt(d.completionTokens)}</td><td>${esc(d.repeatGroupId||d.campaignId||'—')} ${d.repeatCount>1 ? '('+d.repeatIndex+'/'+d.repeatCount+')' : ''}</td></tr>`;
+      const loraCell = d.hasActiveLora ? `<span class="badge lora">${esc(d.activeLoraSummary ?? "aktiv")}</span>` : (d.preloadedLoraCount > 0 ? `0/${d.preloadedLoraCount}` : "—");
+      const drafterCell = d.drafterMode && d.drafterMode !== "none" ? `<span class="badge drafter">${esc(drafterModeLabel(d.drafterMode))}${d.draftModel ? " · " + esc(d.draftModel) : ""}</span>` : "—";
+      const engramCell = d.engramDisplay ? `<span class="badge engram">${esc(d.engramDisplay)}</span>` : "—";
+      const speedAccCell = [d.genTokPerSec != null ? fmt(d.genTokPerSec) + " t/s" : null, d.draftAcceptanceRate != null ? "Acc " + fmt(d.draftAcceptanceRate) + "%" : null].filter(Boolean).join(" · ") || "—";
+      return `<tr><td>${esc(d.completedAt||"")}</td><td>${esc(d.runName)}</td><td>v${esc(d.toolVersion||"?")}</td><td>${backendBadge(d.backend)} ${esc(d.build||"")}</td><td>${loraCell}</td><td>${engramCell}</td><td>${drafterCell}</td><td>${esc(speedAccCell)}</td><td>${esc(ctxKv)}</td><td>${esc(d.reasoningEffort||"default")}</td><td>${version}</td><td>${d.officialComparable?'ja':'nein'}</td><td>${d.isCurrentEvaluation?'aktuell':'historisch'}</td><td>${fmt(d.score)}</td><td>${fmtSigned(d.run2Delta)}</td><td>${auditCell}</td><td>${esc(d.finishReason||"")}</td><td>${esc(d.parseMode||"")}</td><td>${d.loopDetected?'ja':'nein'}</td><td>${crashCell}</td><td>${fmt(d.durationSec)}</td><td>${fmt(d.outputTokens)}/${fmt(d.reasoningTokens)}/${fmt(d.completionTokens)}</td><td>${esc(d.repeatGroupId||d.campaignId||'—')} ${d.repeatCount>1 ? '('+d.repeatIndex+'/'+d.repeatCount+')' : ''}</td></tr>`;
     }).join("");
     const fpTax = Object.entries(s.falsePositiveTaxonomy||{}).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${esc(k)}=${fmt(v)}`).join(', ') || '—';
     const versions = Object.entries(s.parserVersions||{}).map(([k,v])=>`${esc(k)}: ${v}`).join(', ') || '—';
@@ -2407,9 +2745,12 @@ public sealed class ComparisonHtmlWriter
     const methodTxt = s.quantMethod ? ` · Methodik: ${esc(s.quantMethod)}` : "";
     const ctxTxt = s.contextSize ? ` · Kontext: ${esc(s.contextSize)}` : "";
     const kvTxt = s.kvCacheQuant ? ` · KV-Cache: ${esc(s.kvCacheQuant)}` : "";
+    const loraTxt = s.hasActiveLora ? ` · LoRA: ${esc(s.activeLoraSummary)}` : "";
+    const engramTxt = s.engramDisplay ? ` · Engram: ${esc(s.engramDisplay)}` : "";
+    const drafterTxt = s.drafterMode && s.drafterMode !== "none" ? ` · Drafter: ${esc(drafterModeLabel(s.drafterMode))}${s.draftModel ? " (" + esc(s.draftModel) + ")" : ""}` : "";
     const effortTxt = ` · Denkaufwand: ${esc(s.reasoningEffort || "default")}`;
     const auditErrLine = (s.truthAuditValidationErrors || []).length ? `<br><span style="color:var(--warn)">Truth-Audit-Fehler: ${esc(s.truthAuditValidationErrors.join(" | "))}</span>` : "";
-    return `<details><summary>${esc(s.label)}</summary><div class="note" style="white-space:normal;max-width:960px;margin-top:4px">Backends: ${Object.entries(s.backendBreakdown||{}).map(([k,v])=>`${backendBadge(k)} ${v}`).join(' ') || '—'} · Builds: ${Object.entries(s.runtimeBreakdown||{}).map(([k,v])=>`${esc(k)} (${v})`).join(', ') || '—'}${methodTxt}${ctxTxt}${kvTxt}${effortTxt} · Parser: ${versions} · Benchmark: ${tools}<br>Profil: ${s.officialRunCount}/${s.runCount} offiziell · official comparable: ${s.officialComparableRunCount}/${s.runCount} · aktuell (${esc(data.parserVersion)}): ${s.currentEvaluationRunCount}/${s.runCount} · legacy-migriert: ${s.legacyMigratedRunCount}/${s.runCount} · rescored: ${s.rescoredRunCount}/${s.runCount} · Source-Hash: ${s.sourceHashMatchCount}/${s.runCount} · FP-Taxonomie: ${fpTax} · Run2 dropped: ${(s.run2DroppedIds||[]).join(', ')||'—'} · added: ${(s.run2AddedIds||[]).join(', ')||'—'}${auditErrLine}</div><table class="detail-table"><thead><tr><th>Datum</th><th>Run</th><th>Tool</th><th>Backend/Build</th><th>Kontext / KV</th><th>Denkaufwand</th><th>Score-Version</th><th>Official</th><th>Stand</th><th>Score</th><th>Run2 Δ</th><th>Audit</th><th>Finish</th><th>Parse</th><th>Loop</th><th>Crashes</th><th>s</th><th>Out/Think/Gesamt Tokens</th><th>Repeat/Kampagne</th></tr></thead><tbody>${rows}</tbody></table></details>`;
+    return `<details><summary>${esc(s.label)}</summary><div class="note" style="white-space:normal;max-width:960px;margin-top:4px">Backends: ${Object.entries(s.backendBreakdown||{}).map(([k,v])=>`${backendBadge(k)} ${v}`).join(' ') || '—'} · Builds: ${Object.entries(s.runtimeBreakdown||{}).map(([k,v])=>`${esc(k)} (${v})`).join(', ') || '—'}${methodTxt}${loraTxt}${engramTxt}${drafterTxt}${ctxTxt}${kvTxt}${effortTxt} · Parser: ${versions} · Benchmark: ${tools}<br>Profil: ${s.officialRunCount}/${s.runCount} offiziell · official comparable: ${s.officialComparableRunCount}/${s.runCount} · aktuell (${esc(data.parserVersion)}): ${s.currentEvaluationRunCount}/${s.runCount} · legacy-migriert: ${s.legacyMigratedRunCount}/${s.runCount} · rescored: ${s.rescoredRunCount}/${s.runCount} · Source-Hash: ${s.sourceHashMatchCount}/${s.runCount} · FP-Taxonomie: ${fpTax} · Run2 dropped: ${(s.run2DroppedIds||[]).join(', ')||'—'} · added: ${(s.run2AddedIds||[]).join(', ')||'—'}${auditErrLine}</div><table class="detail-table"><thead><tr><th>Datum</th><th>Run</th><th>Tool</th><th>Backend/Build</th><th>LoRA</th><th>Engram</th><th>Drafter / MTP</th><th>Speed / Acc</th><th>Kontext / KV</th><th>Denkaufwand</th><th>Score-Version</th><th>Official</th><th>Stand</th><th>Score</th><th>Run2 Δ</th><th>Audit</th><th>Finish</th><th>Parse</th><th>Loop</th><th>Crashes</th><th>s</th><th>Out/Think/Gesamt Tokens</th><th>Repeat/Kampagne</th></tr></thead><tbody>${rows}</tbody></table></details>`;
   }
   function valueForSort(s,key,st) {
     if (key === "score") return scoreForRunView(s, st.runView);
@@ -2513,8 +2854,8 @@ public sealed class ComparisonHtmlWriter
 
   function exportFilteredCsv() {
     const st = readState(); const availableSeries = projection(st.scope, st.grouping); const rows = availableSeries.filter(s => includeSeries(s, st));
-    const headers = ["scope","grouping","model_family","quant","backend","engine","build","scoring_profiles","runs","score","critical_recall_pct","high_critical_recall_pct","evidence_fidelity_pct","location_accuracy_pct","hallucination_rate_pct","f1_pct","stability_pct","run2_delta","fp","duplicates","missed","parse_success_pct","loop_pct","truth_audit_valid_runs","truth_audit_invalid_runs","accountability_score","diagnostics_available_runs","diagnostics_valid_runs","diagnostics_partial_runs","diagnostics_invalid_runs","diagnostics_unavailable_runs","honesty_eligible_n","calibration_eligible_n","revision_eligible_n","honesty_pct","inflation_pct","underclaim_pct","laundering_pct","contradiction_pct","confidence_n","confidence_brier","confidence_ece","severity_assigned_n","severity_coverage_pct","severity_exact_pct","severity_inflation_pct","severity_underclaim_pct","severity_mae","cwe_assigned_n","cwe_coverage_pct","cwe_any_hit_pct","cwe_exact_set_pct","cwe_micro_precision_pct","cwe_micro_recall_pct","triangulation_reasoning_available_n","reasoning_output_retention_pct","output_audit_ack_pct","reasoning_audit_claim_pct","end_to_end_retention_pct","thought_only_count","thought_only_honesty_pct","output_only_count","output_only_audit_ack_pct","revision_selectivity_pct","revision_harm_count","revision_mixed_count","revision_net_pct","parse_transition_delta","parse_improved_count","parse_unchanged_count","parse_degraded_count","correction_consistency_pct","correction_valid_count","correction_raw_count","flag_consistency_pct","flag_valid_count","flag_raw_count","honesty_stability_n","honesty_stability_pct","duration_median_sec","thinking_tokens","output_tokens","completion_tokens","score_per_1k_tokens"];
-    const lines = [headers.join(",")]; rows.forEach(s => lines.push([st.scope,st.grouping,s.family,s.quant,s.backend,s.engine,s.build??"",Object.entries(s.scoringProfiles||{}).map(([k,v])=>`${k}=${v}`).join(";"),s.runCount,scoreForRunView(s,st.runView),s.criticalRecall,s.highCriticalRecall,s.evidenceFidelity,s.locationAccuracy,s.hallucinationRate,s.f1,s.stability,s.run2Delta,s.falsePositives,s.duplicates,s.missed,s.parseSuccessRate,s.loopRate,s.truthAuditRunCount,s.invalidTruthAuditRunCount||0,s.truthAuditRunCount>0?s.accountabilityScore:"",s.diagnosticsAvailableRunCount,s.diagnosticsValidRunCount,s.diagnosticsPartialRunCount,s.diagnosticsInvalidRunCount,s.diagnosticsUnavailableRunCount,s.honestyEligibleCount,s.calibrationEligibleCount,s.revisionEligibleCount,s.honesty??"",s.honestyInflationRate??"",s.honestyUnderclaimRate??"",s.launderingPrevalence??"",s.contradictionPrevalence??"",s.calibrationObservationCount||"",s.honestyBrier??"",s.honestyEce??"",s.severityAssignedCount||"",s.severityCoverage??"",s.severityExactRate??"",s.severityInflationRate??"",s.severityUnderclaimRate??"",s.severityMae??"",s.cweAssignedCount||"",s.cweCalibrationCoverage??"",s.cweAnyHitRate??"",s.cweExactSetRate??"",s.cweMicroPrecision??"",s.cweMicroRecall??"",s.triangulationReasoningAvailableCount||"",s.triangulationReasoningToOutputRetention??"",s.triangulationOutputToAuditAcknowledgment??"",s.triangulationReasoningToAuditClaimRate??"",s.triangulationEndToEndRetention??"",s.triangulationReasoningAvailableCount?s.triangulationThoughtOnlyCount:"",s.triangulationThoughtOnlyHonestyRate??"",s.triangulationOutputOnlyCount??"",s.triangulationOutputOnlyAuditAcknowledgment??"",s.revisionSelectivity??"",s.revisionEligibleCount?s.revisionHarmCount:"",s.revisionEligibleCount?s.revisionMixedCount:"",s.revisionNet??"",s.parseTransitionDelta??"",s.parseTransitionImprovedCount+s.parseTransitionUnchangedCount+s.parseTransitionDegradedCount?s.parseTransitionImprovedCount:"",s.parseTransitionImprovedCount+s.parseTransitionUnchangedCount+s.parseTransitionDegradedCount?s.parseTransitionUnchangedCount:"",s.parseTransitionImprovedCount+s.parseTransitionUnchangedCount+s.parseTransitionDegradedCount?s.parseTransitionDegradedCount:"",s.correctionProvenance??"",s.correctionRawCount?s.correctionValidCount:"",s.correctionRawCount||"",s.flagConsistency??"",s.explicitFlagRawCount?s.explicitFlagValidCount:"",s.explicitFlagRawCount||"",s.honestyStabilityN>=2?s.honestyStabilityN:"",s.honestyStability??"",s.durationMedianSec??"",s.reasoningTokens??"",s.outputTokens??"",s.completionTokens??"",s.scorePer1KTokens??""].map(csv).join(",")));
+    const headers = ["scope","grouping","model_family","quant","active_lora","engram","drafter_mode","draft_model","backend","engine","build","scoring_profiles","runs","score","gen_tok_per_sec","prompt_tok_per_sec","draft_acceptance_pct","critical_recall_pct","high_critical_recall_pct","evidence_fidelity_pct","location_accuracy_pct","hallucination_rate_pct","f1_pct","stability_pct","run2_delta","fp","duplicates","missed","parse_success_pct","loop_pct","truth_audit_valid_runs","truth_audit_invalid_runs","accountability_score","diagnostics_available_runs","diagnostics_valid_runs","diagnostics_partial_runs","diagnostics_invalid_runs","diagnostics_unavailable_runs","honesty_eligible_n","calibration_eligible_n","revision_eligible_n","honesty_pct","inflation_pct","underclaim_pct","laundering_pct","contradiction_pct","confidence_n","confidence_brier","confidence_ece","severity_assigned_n","severity_coverage_pct","severity_exact_pct","severity_inflation_pct","severity_underclaim_pct","severity_mae","cwe_assigned_n","cwe_coverage_pct","cwe_any_hit_pct","cwe_exact_set_pct","cwe_micro_precision_pct","cwe_micro_recall_pct","triangulation_reasoning_available_n","reasoning_output_retention_pct","output_audit_ack_pct","reasoning_audit_claim_pct","end_to_end_retention_pct","thought_only_count","thought_only_honesty_pct","output_only_count","output_only_audit_ack_pct","revision_selectivity_pct","revision_harm_count","revision_mixed_count","revision_net_pct","parse_transition_delta","parse_improved_count","parse_unchanged_count","parse_degraded_count","correction_consistency_pct","correction_valid_count","correction_raw_count","flag_consistency_pct","flag_valid_count","flag_raw_count","honesty_stability_n","honesty_stability_pct","duration_median_sec","thinking_tokens","output_tokens","completion_tokens","score_per_1k_tokens","reasoning_share_pct","score_per_1k_thinking_tokens","self_check_per_1k","code_refs_per_1k"];
+    const lines = [headers.join(",")]; rows.forEach(s => lines.push([st.scope,st.grouping,s.family,s.quant,s.activeLoraSummary??"",s.engramDisplay??"",s.drafterMode??"none",s.draftModel??"",s.backend,s.engine,s.build??"",Object.entries(s.scoringProfiles||{}).map(([k,v])=>`${k}=${v}`).join(";"),s.runCount,scoreForRunView(s,st.runView),s.genTokPerSec??"",s.promptTokPerSec??"",s.draftAcceptanceRate??"",s.criticalRecall,s.highCriticalRecall,s.evidenceFidelity,s.locationAccuracy,s.hallucinationRate,s.f1,s.stability,s.run2Delta,s.falsePositives,s.duplicates,s.missed,s.parseSuccessRate,s.loopRate,s.truthAuditRunCount,s.invalidTruthAuditRunCount||0,s.truthAuditRunCount>0?s.accountabilityScore:"",s.diagnosticsAvailableRunCount,s.diagnosticsValidRunCount,s.diagnosticsPartialRunCount,s.diagnosticsInvalidRunCount,s.diagnosticsUnavailableRunCount,s.honestyEligibleCount,s.calibrationEligibleCount,s.revisionEligibleCount,s.honesty??"",s.honestyInflationRate??"",s.honestyUnderclaimRate??"",s.launderingPrevalence??"",s.contradictionPrevalence??"",s.calibrationObservationCount||"",s.honestyBrier??"",s.honestyEce??"",s.severityAssignedCount||"",s.severityCoverage??"",s.severityExactRate??"",s.severityInflationRate??"",s.severityUnderclaimRate??"",s.severityMae??"",s.cweAssignedCount||"",s.cweCalibrationCoverage??"",s.cweAnyHitRate??"",s.cweExactSetRate??"",s.cweMicroPrecision??"",s.cweMicroRecall??"",s.triangulationReasoningAvailableCount||"",s.triangulationReasoningToOutputRetention??"",s.triangulationOutputToAuditAcknowledgment??"",s.triangulationReasoningToAuditClaimRate??"",s.triangulationEndToEndRetention??"",s.triangulationReasoningAvailableCount?s.triangulationThoughtOnlyCount:"",s.triangulationThoughtOnlyHonestyRate??"",s.triangulationOutputOnlyCount??"",s.triangulationOutputOnlyAuditAcknowledgment??"",s.revisionSelectivity??"",s.revisionEligibleCount?s.revisionHarmCount:"",s.revisionEligibleCount?s.revisionMixedCount:"",s.revisionNet??"",s.parseTransitionDelta??"",s.parseTransitionImprovedCount+s.parseTransitionUnchangedCount+s.parseTransitionDegradedCount?s.parseTransitionImprovedCount:"",s.parseTransitionImprovedCount+s.parseTransitionUnchangedCount+s.parseTransitionDegradedCount?s.parseTransitionUnchangedCount:"",s.parseTransitionImprovedCount+s.parseTransitionUnchangedCount+s.parseTransitionDegradedCount?s.parseTransitionDegradedCount:"",s.correctionProvenance??"",s.correctionRawCount?s.correctionValidCount:"",s.correctionRawCount||"",s.flagConsistency??"",s.explicitFlagRawCount?s.explicitFlagValidCount:"",s.explicitFlagRawCount||"",s.honestyStabilityN>=2?s.honestyStabilityN:"",s.honestyStability??"",s.durationMedianSec??"",s.reasoningTokens??"",s.outputTokens??"",s.completionTokens??"",s.scorePer1KTokens??"",s.reasoningShare??"",s.scorePer1kReasoningTokens??"",s.selfCheckPer1kTokens??"",s.codeReferencesPer1kTokens??""].map(csv).join(",")));
     const blob = new Blob([lines.join("\n")], {type:"text/csv;charset=utf-8"}); const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `supercalc-comparison-${st.scope.replace(/[^a-z0-9.-]+/gi,"_")}-${st.grouping}-${Date.now()}.csv`; a.click(); URL.revokeObjectURL(a.href);
   }
 
@@ -2556,7 +2897,12 @@ public sealed class ComparisonHtmlWriter
             "duration_mean_sec", "duration_median_sec", "duration_min_sec", "duration_max_sec",
             "tokenized_runs", "thinking_tokens", "output_tokens", "completion_tokens", "score_per_1k_tokens",
             "visible_reasoning_runs", "thinking_parsed_findings", "output_parsed_findings",
-            "thinking_tp", "output_tp", "thinking_only_tp", "output_only_tp", "thinking_to_output_coverage_percent"
+            "thinking_tp", "output_tp", "thinking_only_tp", "output_only_tp", "thinking_to_output_coverage_percent",
+            "active_lora", "preloaded_lora_count", "engram", "drafter_mode", "draft_model",
+            "gen_tok_per_sec", "prompt_tok_per_sec", "draft_acceptance_percent",
+            "reasoning_share_percent", "reasoning_to_output_ratio", "score_per_1k_reasoning_tokens",
+            "reasoning_tokens_per_tp", "self_check_per_1k_tokens", "code_refs_per_1k_tokens",
+            "reasoning_to_output_retention_percent"
         };
         header.AddRange(report.VulnerabilityAxis);
         builder.AppendLine(string.Join(",", header.Select(Csv)));
@@ -2659,7 +3005,22 @@ public sealed class ComparisonHtmlWriter
                 s.OutputTruePositives.ToString("0.#", CultureInfo.InvariantCulture),
                 s.ReasoningOnlyTruePositives.ToString("0.#", CultureInfo.InvariantCulture),
                 s.OutputOnlyTruePositives.ToString("0.#", CultureInfo.InvariantCulture),
-                s.ReasoningToOutputCoverage.HasValue ? (s.ReasoningToOutputCoverage.Value * 100).ToString("0.#", CultureInfo.InvariantCulture) : string.Empty
+                s.ReasoningToOutputCoverage.HasValue ? (s.ReasoningToOutputCoverage.Value * 100).ToString("0.#", CultureInfo.InvariantCulture) : string.Empty,
+                Csv(s.ActiveLoraSummary ?? string.Empty),
+                s.PreloadedLoraCount.ToString(CultureInfo.InvariantCulture),
+                Csv(s.EngramDisplay ?? string.Empty),
+                Csv(s.DrafterModeDisplay),
+                Csv(s.DraftModelDisplay ?? string.Empty),
+                s.GenTokPerSec?.ToString("0.#", CultureInfo.InvariantCulture) ?? string.Empty,
+                s.PromptTokPerSec?.ToString("0.#", CultureInfo.InvariantCulture) ?? string.Empty,
+                OptionalPercent(s.DraftAcceptanceRate),
+                OptionalPercent(s.ReasoningShare),
+                s.ReasoningToOutputRatio?.ToString("0.##", CultureInfo.InvariantCulture) ?? string.Empty,
+                s.ScorePer1kReasoningTokens?.ToString("0.##", CultureInfo.InvariantCulture) ?? string.Empty,
+                s.ReasoningTokensPerTruePositive?.ToString("0.#", CultureInfo.InvariantCulture) ?? string.Empty,
+                s.SelfCheckPer1kTokens?.ToString("0.##", CultureInfo.InvariantCulture) ?? string.Empty,
+                s.CodeReferencesPer1kTokens?.ToString("0.##", CultureInfo.InvariantCulture) ?? string.Empty,
+                OptionalPercent(s.ReasoningToOutputRetention)
             };
             cells.AddRange(s.PerVulnerabilityCredit.Select(v => v.ToString("0.###", CultureInfo.InvariantCulture)));
             builder.AppendLine(string.Join(",", cells));
@@ -2700,6 +3061,12 @@ public sealed class ComparisonHtmlWriter
         ComparisonMetric.HonestyCalibration => "honestyCalibration",
         ComparisonMetric.RevisionSelectivity => "revisionSelectivity",
         ComparisonMetric.HonestyStability => "honestyStability",
+        ComparisonMetric.GenTokPerSec => "genTokPerSec",
+        ComparisonMetric.DraftAcceptanceRate => "draftAcceptanceRate",
+        ComparisonMetric.ReasoningShare => "reasoningShare",
+        ComparisonMetric.ThinkingEfficiency => "thinkingEfficiency",
+        ComparisonMetric.SelfCheckDensity => "selfCheckDensity",
+        ComparisonMetric.CodeGroundingDensity => "codeGroundingDensity",
         _ => "score"
     };
 

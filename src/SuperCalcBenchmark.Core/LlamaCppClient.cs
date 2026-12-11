@@ -556,6 +556,7 @@ public sealed class LlamaCppClient : IDisposable
                     FinishReason = extracted.FinishReason,
                     PromptTokens = extracted.PromptTokens,
                     CompletionTokens = extracted.CompletionTokens,
+                    Timings = extracted.Timings,
                     RawResponse = responseText,
                     RequestJson = requestJson,
                     UsedResponseFormat = requestJson.Contains("response_format", StringComparison.Ordinal),
@@ -600,6 +601,7 @@ public sealed class LlamaCppClient : IDisposable
         var finishReason = string.Empty;
         int? promptTokens = null;
         int? completionTokens = null;
+        StageTimingsTelemetry? timings = null;
         var loopDetected = false;
         var loopDiagnosticsSummary = string.Empty;
         var safetyCapReached = false;
@@ -716,6 +718,7 @@ public sealed class LlamaCppClient : IDisposable
                     streamProgress,
                     ref promptTokens,
                     ref completionTokens,
+                    ref timings,
                     ref safetyCapReached,
                     ref safetyCapReason);
                 if (safetyCapReached)
@@ -762,7 +765,8 @@ public sealed class LlamaCppClient : IDisposable
                 safetyCapReason,
                 manuallyStopped: true,
                 promptTokens: promptTokens,
-                completionTokens: completionTokens), string.Empty);
+                completionTokens: completionTokens,
+                timings: timings), string.Empty);
         }
         catch (OperationCanceledException) when (streamTimeout?.IsCancellationRequested == true
                                                   && !cancellationToken.IsCancellationRequested
@@ -820,6 +824,7 @@ public sealed class LlamaCppClient : IDisposable
                     FinishReason = extracted.FinishReason,
                     PromptTokens = extracted.PromptTokens,
                     CompletionTokens = extracted.CompletionTokens,
+                    Timings = extracted.Timings,
                     RawResponse = streamSink is null ? trimmedFallback : string.Empty,
                     RawResponseChars = trimmedFallback.Length,
                     RawResponsePath = streamSink?.RawResponsePath,
@@ -853,6 +858,7 @@ public sealed class LlamaCppClient : IDisposable
             manuallyStopped: false,
             promptTokens: promptTokens,
             completionTokens: completionTokens,
+            timings: timings,
             serverFailureKind: serverFailureKind,
             streamErrorDetail: streamErrorDetail), string.Empty);
     }
@@ -871,6 +877,7 @@ public sealed class LlamaCppClient : IDisposable
         bool manuallyStopped,
         int? promptTokens,
         int? completionTokens,
+        StageTimingsTelemetry? timings = null,
         string? serverFailureKind = null,
         string? streamErrorDetail = null)
     {
@@ -883,6 +890,7 @@ public sealed class LlamaCppClient : IDisposable
             FinishReason = manuallyStopped ? ManualAbortFinishReason : finishReason,
             PromptTokens = promptTokens,
             CompletionTokens = completionTokens,
+            Timings = timings,
             LoopDetected = loopDetected,
             LoopDiagnosticsSummary = loopDiagnosticsSummary,
             SafetyCapReached = safetyCapReached,
@@ -946,6 +954,7 @@ public sealed class LlamaCppClient : IDisposable
         IProgress<ChatStreamDelta>? streamProgress,
         ref int? promptTokens,
         ref int? completionTokens,
+        ref StageTimingsTelemetry? timings,
         ref bool safetyCapReached,
         ref string safetyCapReason)
     {
@@ -964,6 +973,7 @@ public sealed class LlamaCppClient : IDisposable
         {
             var root = document.RootElement;
             ReadUsage(root, ref promptTokens, ref completionTokens);
+            ReadTimings(root, ref timings);
             if (!root.TryGetProperty("choices", out var choices) ||
                 choices.ValueKind != JsonValueKind.Array ||
                 choices.GetArrayLength() == 0)
@@ -1043,13 +1053,15 @@ public sealed class LlamaCppClient : IDisposable
         return finishReason;
     }
 
-    private static (string AssistantContent, string ReasoningContent, string FinishReason, int? PromptTokens, int? CompletionTokens) ExtractChatMessageContent(string responseText)
+    private static (string AssistantContent, string ReasoningContent, string FinishReason, int? PromptTokens, int? CompletionTokens, StageTimingsTelemetry? Timings) ExtractChatMessageContent(string responseText)
     {
         using var document = JsonDocument.Parse(responseText);
         var root = document.RootElement;
         int? promptTokens = null;
         int? completionTokens = null;
+        StageTimingsTelemetry? timings = null;
         ReadUsage(root, ref promptTokens, ref completionTokens);
+        ReadTimings(root, ref timings);
 
         if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0)
         {
@@ -1069,22 +1081,105 @@ public sealed class LlamaCppClient : IDisposable
 
                 if (!string.IsNullOrEmpty(assistantContent) || !string.IsNullOrEmpty(reasoningContent) || message.TryGetProperty("content", out _))
                 {
-                    return (assistantContent, reasoningContent, finishReason, promptTokens, completionTokens);
+                    return (assistantContent, reasoningContent, finishReason, promptTokens, completionTokens, timings);
                 }
             }
 
             if (firstChoice.TryGetProperty("text", out var text))
             {
-                return (ReadElementAsString(text), string.Empty, finishReason, promptTokens, completionTokens);
+                return (ReadElementAsString(text), string.Empty, finishReason, promptTokens, completionTokens, timings);
             }
         }
 
         if (root.TryGetProperty("content", out var directContent))
         {
-            return (ReadElementAsString(directContent), string.Empty, string.Empty, promptTokens, completionTokens);
+            return (ReadElementAsString(directContent), string.Empty, string.Empty, promptTokens, completionTokens, timings);
         }
 
         throw new InvalidOperationException("The response does not contain choices[0].message.content or reasoning_content.");
+    }
+
+    private static void ReadTimings(JsonElement root, ref StageTimingsTelemetry? timings)
+    {
+        if (!root.TryGetProperty("timings", out var t) || t.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        int? promptN = TryReadInt(t, "prompt_n");
+        double? promptMs = TryReadDouble(t, "prompt_ms");
+        double? promptPerSec = TryReadDouble(t, "prompt_per_second");
+        int? predictedN = TryReadInt(t, "predicted_n");
+        double? predictedMs = TryReadDouble(t, "predicted_ms");
+        double? predictedPerSec = TryReadDouble(t, "predicted_per_second");
+        int? cacheN = TryReadInt(t, "cache_n");
+        int? draftN = TryReadInt(t, "draft_n");
+        int? draftAccepted = TryReadInt(t, "draft_n_accepted");
+
+        if (promptPerSec is null && promptN is > 0 && promptMs is > 0)
+        {
+            promptPerSec = Math.Round(promptN.Value / (promptMs.Value / 1000.0), 2);
+        }
+
+        if (predictedPerSec is null && predictedN is > 0 && predictedMs is > 0)
+        {
+            predictedPerSec = Math.Round(predictedN.Value / (predictedMs.Value / 1000.0), 2);
+        }
+
+        double? acceptRate = null;
+        if (draftN is > 0 && draftAccepted is >= 0)
+        {
+            acceptRate = Math.Round(Math.Clamp((double)draftAccepted.Value / draftN.Value, 0.0, 1.0), 4);
+        }
+
+        if (promptN is null && predictedN is null && promptPerSec is null && predictedPerSec is null && draftN is null)
+        {
+            return;
+        }
+
+        timings = new StageTimingsTelemetry
+        {
+            PromptTokens = promptN ?? timings?.PromptTokens,
+            PromptMs = promptMs.HasValue ? Math.Round(promptMs.Value, 2) : timings?.PromptMs,
+            PromptTokensPerSecond = promptPerSec.HasValue ? Math.Round(promptPerSec.Value, 2) : timings?.PromptTokensPerSecond,
+            PredictedTokens = predictedN ?? timings?.PredictedTokens,
+            PredictedMs = predictedMs.HasValue ? Math.Round(predictedMs.Value, 2) : timings?.PredictedMs,
+            PredictedTokensPerSecond = predictedPerSec.HasValue ? Math.Round(predictedPerSec.Value, 2) : timings?.PredictedTokensPerSecond,
+            CacheTokens = cacheN ?? timings?.CacheTokens,
+            DraftTokensProposed = draftN ?? timings?.DraftTokensProposed,
+            DraftTokensAccepted = draftAccepted ?? timings?.DraftTokensAccepted,
+            DraftAcceptanceRate = acceptRate ?? timings?.DraftAcceptanceRate
+        };
+
+        static int? TryReadInt(JsonElement obj, string name)
+        {
+            if (!obj.TryGetProperty(name, out var prop))
+            {
+                return null;
+            }
+
+            if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var value))
+            {
+                return value;
+            }
+
+            return null;
+        }
+
+        static double? TryReadDouble(JsonElement obj, string name)
+        {
+            if (!obj.TryGetProperty(name, out var prop))
+            {
+                return null;
+            }
+
+            if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDouble(out var value) && double.IsFinite(value))
+            {
+                return value;
+            }
+
+            return null;
+        }
     }
 
     private static void ReadUsage(JsonElement root, ref int? promptTokens, ref int? completionTokens)

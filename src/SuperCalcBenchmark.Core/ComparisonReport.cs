@@ -39,6 +39,12 @@ public sealed class ComparisonReport
     /// </summary>
     public List<ComparisonSeries> CurrentEvaluationSeries { get; init; } = [];
 
+    /// <summary>Head-to-head Base vs. LoRA comparisons for identical model family + quant.</summary>
+    public List<LoraComparisonPair> LoraPairs { get; init; } = [];
+
+    /// <summary>Aggregated performance, speed, and acceptance-rate cohorts grouped by drafter/MTP mode.</summary>
+    public List<DrafterCohortSummary> DrafterCohorts { get; init; } = [];
+
     public bool IsEmpty => Series.Count == 0;
 
     /// <summary>
@@ -182,16 +188,82 @@ public sealed class ComparisonReport
     private static Version VersionSortKey(string value)
         => Version.TryParse(value, out var parsed) ? parsed : new Version(0, 0);
 
-    /// <summary>Splits archive groups by backend or full runtime identity when requested.</summary>
+    /// <summary>
+    /// Splits archive groups by active LoRA adapter (when any run in the group has an active LoRA),
+    /// distinct Engram quantizations (when a group mixes multiple engram quants), and optionally
+    /// by compute backend or full runtime identity. Plain non-LoRA single-engram groups pass through
+    /// untouched so existing keys and labels remain identical.
+    /// </summary>
     public static IReadOnlyList<ArchiveGroup> Partition(IReadOnlyList<ArchiveGroup> groups, ComparisonGrouping grouping)
     {
+        var expanded = new List<ArchiveGroup>();
+        foreach (var group in groups)
+        {
+            var hasAnyLora = group.Records.Any(r => r.ServerMetadata.EffectiveHasActiveLora);
+            var distinctEngrams = group.Records
+                .Select(r => DrafterClassifier.FormatEngramDisplay(
+                    r.ServerMetadata.EngramQuant ?? r.ModelMetadata?.EngramQuant,
+                    r.ServerMetadata.EngramSource ?? r.ModelMetadata?.EngramSource))
+                .Where(e => !string.IsNullOrWhiteSpace(e))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var splitByEngram = distinctEngrams.Count > 1;
+
+            if (!hasAnyLora && !splitByEngram)
+            {
+                expanded.Add(group);
+                continue;
+            }
+
+            foreach (var sub in group.Records.GroupBy(record =>
+                     {
+                         var loraKey = record.ServerMetadata.EffectiveHasActiveLora
+                             ? (record.ServerMetadata.EffectiveActiveLoraSummary ?? "lora")
+                             : string.Empty;
+                         var engramKey = splitByEngram
+                             ? (DrafterClassifier.FormatEngramDisplay(
+                                    record.ServerMetadata.EngramQuant ?? record.ModelMetadata?.EngramQuant,
+                                    record.ServerMetadata.EngramSource ?? record.ModelMetadata?.EngramSource) ?? string.Empty)
+                             : string.Empty;
+                         return (Lora: loraKey, Engram: engramKey);
+                     }))
+            {
+                var keyParts = new List<string> { group.GroupKey };
+                if (!string.IsNullOrEmpty(sub.Key.Lora))
+                {
+                    keyParts.Add("lora_" + TextUtil.SafeFileNamePart(sub.Key.Lora));
+                }
+
+                if (!string.IsNullOrEmpty(sub.Key.Engram))
+                {
+                    keyParts.Add("engram_" + TextUtil.SafeFileNamePart(sub.Key.Engram));
+                }
+
+                expanded.Add(new ArchiveGroup
+                {
+                    GroupKey = string.Join("__", keyParts),
+                    ModelFamily = group.ModelFamily,
+                    Quant = group.Quant,
+                    Records = sub.OrderByDescending(r => r.CompletedAt).ToList(),
+                    Backend = group.Backend,
+                    RuntimeKey = group.RuntimeKey,
+                    RuntimeLabel = group.RuntimeLabel,
+                    ActiveLoraSummary = string.IsNullOrEmpty(sub.Key.Lora) ? null : sub.Key.Lora,
+                    EngramLabel = string.IsNullOrEmpty(sub.Key.Engram) ? null : sub.Key.Engram
+                });
+            }
+        }
+
         if (grouping == ComparisonGrouping.ModelQuant)
         {
-            return groups;
+            return expanded
+                .OrderByDescending(g => g.BestScorePercent)
+                .ThenBy(g => g.GroupKey, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         var result = new List<ArchiveGroup>();
-        foreach (var group in groups)
+        foreach (var group in expanded)
         {
             foreach (var partition in group.Records.GroupBy(record => grouping == ComparisonGrouping.ModelQuantBackend
                              ? record.ServerMetadata.NormalizedBackend
@@ -212,7 +284,9 @@ public sealed class ComparisonReport
                     RuntimeKey = first.ServerMetadata.RuntimeKey,
                     RuntimeLabel = grouping == ComparisonGrouping.ModelQuantBackend
                         ? RuntimeKeys.DisplayBackend(first.ServerMetadata.Backend)
-                        : first.ServerMetadata.RuntimeDisplayLabel
+                        : first.ServerMetadata.RuntimeDisplayLabel,
+                    ActiveLoraSummary = group.ActiveLoraSummary,
+                    EngramLabel = group.EngramLabel
                 });
             }
         }
@@ -322,9 +396,66 @@ public sealed class ComparisonReport
             var seriesBackend = group.Backend
                                 ?? (knownBackends.Count == 1 && backendBreakdown.Count == 1 ? knownBackends[0]
                                     : knownBackends.Count == 0 ? ServerRuntimeInfo.UnknownValue : "mixed");
-            var seriesLabel = grouping == ComparisonGrouping.ModelQuant
-                ? $"{group.ModelFamily} · {group.Quant}"
-                : $"{group.ModelFamily} · {group.Quant} · {group.RuntimeLabel}";
+            var seriesLabelParts = new List<string> { group.ModelFamily, group.Quant };
+            if (!string.IsNullOrWhiteSpace(group.ActiveLoraSummary))
+            {
+                seriesLabelParts.Add($"LoRA: {group.ActiveLoraSummary}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(group.EngramLabel))
+            {
+                seriesLabelParts.Add($"Engram: {group.EngramLabel}");
+            }
+
+            if (grouping != ComparisonGrouping.ModelQuant && !string.IsNullOrWhiteSpace(group.RuntimeLabel))
+            {
+                seriesLabelParts.Add(group.RuntimeLabel);
+            }
+
+            var seriesLabel = string.Join(" · ", seriesLabelParts);
+
+            var details = samples.Select(ComparisonRunDetail.FromSample).OrderByDescending(d => d.CompletedAt).ToList();
+            var bestDetail = ComparisonRunDetail.FromSample(bestSample);
+
+            var loraBreakdown = details
+                .GroupBy(d => d.HasActiveLora ? (d.ActiveLoraSummary ?? "active") : "none", StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            var drafterBreakdown = details
+                .GroupBy(d => string.IsNullOrWhiteSpace(d.DrafterMode) ? DrafterClassifier.None : d.DrafterMode, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            var draftModelBreakdown = details
+                .Select(d => string.IsNullOrWhiteSpace(d.DraftModel) ? null : Path.GetFileNameWithoutExtension(d.DraftModel))
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .GroupBy(m => m!, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            var engramBreakdown = details
+                .Select(d => d.EngramDisplay)
+                .Where(e => !string.IsNullOrWhiteSpace(e))
+                .GroupBy(e => e!, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.OrdinalIgnoreCase);
+            var engramQuants = details.Select(d => d.EngramQuant).Where(q => !string.IsNullOrWhiteSpace(q)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var engramSources = details.Select(d => d.EngramSource).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var activeLoraSummaries = details.Where(d => d.HasActiveLora && !string.IsNullOrWhiteSpace(d.ActiveLoraSummary)).Select(d => d.ActiveLoraSummary!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var drafterModesNonNone = drafterBreakdown.Keys.Where(k => !string.Equals(k, DrafterClassifier.None, StringComparison.OrdinalIgnoreCase)).ToList();
+            var drafterModeDisplay = drafterBreakdown.Count == 1
+                ? drafterBreakdown.Keys.First()
+                : (drafterModesNonNone.Count == 1 ? drafterModesNonNone[0] : (drafterModesNonNone.Count > 1 ? "mixed" : DrafterClassifier.None));
+
+            double? AggDetail(Func<ComparisonRunDetail, double?> selector)
+            {
+                if (aggregate == ComparisonAggregate.Best)
+                {
+                    return selector(bestDetail);
+                }
+
+                var vals = details.Select(selector).Where(v => v.HasValue && double.IsFinite(v.Value)).Select(v => v!.Value).ToList();
+                if (vals.Count == 0)
+                {
+                    return null;
+                }
+
+                return aggregate == ComparisonAggregate.Median ? Median(vals) : vals.Average();
+            }
 
             var quantMethodBreakdown = samples
                 .Select(s => s.Record.ModelMetadata?.QuantMethod)
@@ -532,11 +663,42 @@ public sealed class ComparisonReport
                 CompletionTokens = completionTokens,
                 ScorePer1KTokens = scorePer1KTokens,
                 TokenizedRunCount = samples.Count(s => s.Run.CompletionTokens.HasValue),
-                Details = samples.Select(s => ComparisonRunDetail.FromSample(s)).OrderByDescending(d => d.CompletedAt).ToList()
+                HasActiveLora = details.Any(d => d.HasActiveLora),
+                ActiveLoraSummary = group.ActiveLoraSummary ?? (activeLoraSummaries.Count == 1 ? activeLoraSummaries[0] : (activeLoraSummaries.Count > 1 ? string.Join(" / ", activeLoraSummaries) : null)),
+                PreloadedLoraCount = details.Max(d => d.PreloadedLoraCount),
+                LoraBreakdown = loraBreakdown,
+                DrafterModeDisplay = drafterModeDisplay,
+                DraftModelDisplay = FormatSingleOrJoined(draftModelBreakdown),
+                DrafterBreakdown = drafterBreakdown,
+                EngramDisplay = group.EngramLabel ?? FormatSingleOrJoined(engramBreakdown),
+                EngramQuant = engramQuants.Count == 1 ? engramQuants[0] : null,
+                EngramSource = engramSources.Count == 1 ? engramSources[0] : null,
+                EngramBreakdown = engramBreakdown,
+                GenTokPerSec = AggDetail(d => d.GenTokPerSec),
+                PromptTokPerSec = AggDetail(d => d.PromptTokPerSec),
+                DraftAcceptanceRate = AggDetail(d => d.DraftAcceptanceRate),
+                DraftTokensProposed = AggDetail(d => d.DraftTokensProposed.HasValue ? (double)d.DraftTokensProposed.Value : null),
+                DraftTokensAccepted = AggDetail(d => d.DraftTokensAccepted.HasValue ? (double)d.DraftTokensAccepted.Value : null),
+                TimingsRunCount = details.Count(d => d.GenTokPerSec.HasValue || d.PromptTokPerSec.HasValue),
+                DraftTelemetryRunCount = details.Count(d => d.DraftAcceptanceRate.HasValue),
+                ReasoningShare = AggDetail(d => d.ReasoningShare),
+                ReasoningToOutputRatio = AggDetail(d => d.ReasoningToOutputRatio),
+                ScorePer1kReasoningTokens = AggDetail(d => d.ScorePer1kReasoningTokens),
+                ReasoningTokensPerTruePositive = AggDetail(d => d.ReasoningTokensPerTruePositive),
+                SelfCheckPer1kTokens = AggDetail(d => d.SelfCheckPer1kTokens),
+                CodeReferencesPer1kTokens = AggDetail(d => d.CodeReferencesPer1kTokens),
+                UncertaintyCount = AggDetail(d => d.UncertaintyCount.HasValue ? (double)d.UncertaintyCount.Value : null),
+                DistinctCweMentionCount = AggDetail(d => d.DistinctCweMentionCount.HasValue ? (double)d.DistinctCweMentionCount.Value : null),
+                ReasoningToOutputRetention = AggDetail(d => d.ReasoningToOutputRetention),
+                Run1ToRun2ThinkingDelta = AggDetail(d => d.Run1ToRun2ThinkingDelta),
+                DeepReasoningRunCount = details.Count(d => d.SelfCheckPer1kTokens.HasValue || d.CodeReferencesPer1kTokens.HasValue),
+                Details = details
             });
         }
 
         var orderedSeries = OrderByMetric(series, metric).ToList();
+        var loraPairs = BuildLoraComparisonPairs(orderedSeries);
+        var drafterCohorts = BuildDrafterCohorts(orderedSeries);
         List<ComparisonSeries> currentSeries = currentEvaluationOnly || skipCurrentProjection
             ? []
             : BuildCore(
@@ -568,8 +730,114 @@ public sealed class ComparisonReport
             VulnerabilityAxis = axis,
             VulnerabilityMetadata = axisMetadata,
             Series = orderedSeries,
-            CurrentEvaluationSeries = currentSeries
+            CurrentEvaluationSeries = currentSeries,
+            LoraPairs = loraPairs,
+            DrafterCohorts = drafterCohorts
         };
+    }
+
+    public static List<LoraComparisonPair> BuildLoraComparisonPairs(IReadOnlyList<ComparisonSeries> series)
+    {
+        var pairs = new List<LoraComparisonPair>();
+        var byBaseKey = series
+            .GroupBy(s => $"{s.ModelFamily}|{s.Quant}", StringComparer.OrdinalIgnoreCase);
+
+        foreach (var bucket in byBaseKey)
+        {
+            var baseSeries = bucket.FirstOrDefault(s => !s.HasActiveLora);
+            if (baseSeries is null)
+            {
+                continue;
+            }
+
+            foreach (var loraSeries in bucket.Where(s => s.HasActiveLora))
+            {
+                pairs.Add(new LoraComparisonPair
+                {
+                    ModelFamily = baseSeries.ModelFamily,
+                    Quant = baseSeries.Quant,
+                    EngramDisplay = loraSeries.EngramDisplay ?? baseSeries.EngramDisplay,
+                    BaseLabel = baseSeries.Label,
+                    LoraLabel = loraSeries.Label,
+                    ActiveLoraSummary = loraSeries.ActiveLoraSummary ?? "LoRA",
+                    BaseRunCount = baseSeries.RunCount,
+                    LoraRunCount = loraSeries.RunCount,
+                    BaseScore = baseSeries.ScorePercent,
+                    LoraScore = loraSeries.ScorePercent,
+                    ScoreDelta = Math.Round(loraSeries.ScorePercent - baseSeries.ScorePercent, 2),
+                    BaseRecall = baseSeries.Recall,
+                    LoraRecall = loraSeries.Recall,
+                    RecallDelta = Math.Round(loraSeries.Recall - baseSeries.Recall, 4),
+                    BasePrecision = baseSeries.Precision,
+                    LoraPrecision = loraSeries.Precision,
+                    PrecisionDelta = Math.Round(loraSeries.Precision - baseSeries.Precision, 4),
+                    BaseFalsePositives = baseSeries.FalsePositives,
+                    LoraFalsePositives = loraSeries.FalsePositives,
+                    FalsePositivesDelta = loraSeries.FalsePositives - baseSeries.FalsePositives,
+                    BaseReasoningTokens = baseSeries.ReasoningTokens,
+                    LoraReasoningTokens = loraSeries.ReasoningTokens,
+                    ReasoningTokensDelta = baseSeries.ReasoningTokens.HasValue && loraSeries.ReasoningTokens.HasValue
+                        ? Math.Round(loraSeries.ReasoningTokens.Value - baseSeries.ReasoningTokens.Value, 1)
+                        : null,
+                    BaseGenTokPerSec = baseSeries.GenTokPerSec,
+                    LoraGenTokPerSec = loraSeries.GenTokPerSec,
+                    GenTokPerSecDelta = baseSeries.GenTokPerSec.HasValue && loraSeries.GenTokPerSec.HasValue
+                        ? Math.Round(loraSeries.GenTokPerSec.Value - baseSeries.GenTokPerSec.Value, 2)
+                        : null,
+                    BaseDraftAcceptanceRate = baseSeries.DraftAcceptanceRate,
+                    LoraDraftAcceptanceRate = loraSeries.DraftAcceptanceRate,
+                    DraftAcceptanceRateDelta = baseSeries.DraftAcceptanceRate.HasValue && loraSeries.DraftAcceptanceRate.HasValue
+                        ? Math.Round(loraSeries.DraftAcceptanceRate.Value - baseSeries.DraftAcceptanceRate.Value, 4)
+                        : null,
+                    BaseReasoningShare = baseSeries.ReasoningShare,
+                    LoraReasoningShare = loraSeries.ReasoningShare,
+                    BaseSelfCheckPer1k = baseSeries.SelfCheckPer1kTokens,
+                    LoraSelfCheckPer1k = loraSeries.SelfCheckPer1kTokens,
+                    BaseCodeRefsPer1k = baseSeries.CodeReferencesPer1kTokens,
+                    LoraCodeRefsPer1k = loraSeries.CodeReferencesPer1kTokens
+                });
+            }
+        }
+
+        return pairs.OrderByDescending(p => p.ScoreDelta).ThenBy(p => p.LoraLabel, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static List<DrafterCohortSummary> BuildDrafterCohorts(IReadOnlyList<ComparisonSeries> series)
+    {
+        var allRuns = series.SelectMany(s => s.Details).ToList();
+        if (allRuns.Count == 0)
+        {
+            return [];
+        }
+
+        return allRuns
+            .GroupBy(d => string.IsNullOrWhiteSpace(d.DrafterMode) ? DrafterClassifier.None : d.DrafterMode, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var runs = g.ToList();
+                var genSpeeds = runs.Where(r => r.GenTokPerSec.HasValue).Select(r => r.GenTokPerSec!.Value).ToList();
+                var acceptRates = runs.Where(r => r.DraftAcceptanceRate.HasValue).Select(r => r.DraftAcceptanceRate!.Value).ToList();
+                var scores = runs.Select(r => r.ScorePercent).ToList();
+                var draftModels = runs.Where(r => !string.IsNullOrWhiteSpace(r.DraftModel))
+                    .Select(r => Path.GetFileNameWithoutExtension(r.DraftModel!))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                return new DrafterCohortSummary
+                {
+                    Mode = g.Key.ToLowerInvariant(),
+                    DisplayLabel = DrafterClassifier.DisplayModeLabel(g.Key),
+                    RunCount = runs.Count,
+                    LoraRunCount = runs.Count(r => r.HasActiveLora),
+                    MeanScorePercent = scores.Count == 0 ? 0 : Math.Round(scores.Average(), 2),
+                    MeanGenTokPerSec = genSpeeds.Count == 0 ? null : Math.Round(genSpeeds.Average(), 2),
+                    MeanDraftAcceptanceRate = acceptRates.Count == 0 ? null : Math.Round(acceptRates.Average(), 4),
+                    DraftModels = draftModels
+                };
+            })
+            .OrderByDescending(c => c.MeanDraftAcceptanceRate ?? -1)
+            .ThenByDescending(c => c.RunCount)
+            .ToList();
     }
 
     /// <summary>
@@ -647,6 +915,12 @@ public sealed class ComparisonReport
         ComparisonMetric.HonestyCalibration => series.HonestyCalibration,
         ComparisonMetric.RevisionSelectivity => series.RevisionSelectivity,
         ComparisonMetric.HonestyStability => series.HonestyStability,
+        ComparisonMetric.GenTokPerSec => series.GenTokPerSec,
+        ComparisonMetric.DraftAcceptanceRate => series.DraftAcceptanceRate,
+        ComparisonMetric.ReasoningShare => series.ReasoningShare,
+        ComparisonMetric.ThinkingEfficiency => series.ScorePer1kReasoningTokens,
+        ComparisonMetric.SelfCheckDensity => series.SelfCheckPer1kTokens,
+        ComparisonMetric.CodeGroundingDensity => series.CodeReferencesPer1kTokens,
         _ => series.ScorePercent
     };
 
@@ -1611,7 +1885,64 @@ public enum ComparisonMetric
     Honesty,
     HonestyCalibration,
     RevisionSelectivity,
-    HonestyStability
+    HonestyStability,
+    GenTokPerSec,
+    DraftAcceptanceRate,
+    ReasoningShare,
+    ThinkingEfficiency,
+    SelfCheckDensity,
+    CodeGroundingDensity
+}
+
+public sealed class LoraComparisonPair
+{
+    public string ModelFamily { get; init; } = string.Empty;
+    public string Quant { get; init; } = string.Empty;
+    public string? EngramDisplay { get; init; }
+    public string BaseLabel { get; init; } = string.Empty;
+    public string LoraLabel { get; init; } = string.Empty;
+    public string ActiveLoraSummary { get; init; } = string.Empty;
+    public int BaseRunCount { get; init; }
+    public int LoraRunCount { get; init; }
+    public double BaseScore { get; init; }
+    public double LoraScore { get; init; }
+    public double ScoreDelta { get; init; }
+    public double BaseRecall { get; init; }
+    public double LoraRecall { get; init; }
+    public double RecallDelta { get; init; }
+    public double BasePrecision { get; init; }
+    public double LoraPrecision { get; init; }
+    public double PrecisionDelta { get; init; }
+    public int BaseFalsePositives { get; init; }
+    public int LoraFalsePositives { get; init; }
+    public int FalsePositivesDelta { get; init; }
+    public double? BaseReasoningTokens { get; init; }
+    public double? LoraReasoningTokens { get; init; }
+    public double? ReasoningTokensDelta { get; init; }
+    public double? BaseGenTokPerSec { get; init; }
+    public double? LoraGenTokPerSec { get; init; }
+    public double? GenTokPerSecDelta { get; init; }
+    public double? BaseDraftAcceptanceRate { get; init; }
+    public double? LoraDraftAcceptanceRate { get; init; }
+    public double? DraftAcceptanceRateDelta { get; init; }
+    public double? BaseReasoningShare { get; init; }
+    public double? LoraReasoningShare { get; init; }
+    public double? BaseSelfCheckPer1k { get; init; }
+    public double? LoraSelfCheckPer1k { get; init; }
+    public double? BaseCodeRefsPer1k { get; init; }
+    public double? LoraCodeRefsPer1k { get; init; }
+}
+
+public sealed class DrafterCohortSummary
+{
+    public string Mode { get; init; } = DrafterClassifier.None;
+    public string DisplayLabel { get; init; } = "None";
+    public int RunCount { get; init; }
+    public int LoraRunCount { get; init; }
+    public double MeanScorePercent { get; init; }
+    public double? MeanGenTokPerSec { get; init; }
+    public double? MeanDraftAcceptanceRate { get; init; }
+    public List<string> DraftModels { get; init; } = [];
 }
 
 public sealed class ComparisonSeries
@@ -1806,6 +2137,37 @@ public sealed class ComparisonSeries
     public double? CompletionTokens { get; init; }
     public double? ScorePer1KTokens { get; init; }
 
+    // v0.8.7 LoRA, Drafter/MTP, Engram, Speed & Deep Reasoning aggregates
+    public bool HasActiveLora { get; init; }
+    public string? ActiveLoraSummary { get; init; }
+    public int PreloadedLoraCount { get; init; }
+    public Dictionary<string, int> LoraBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public string DrafterModeDisplay { get; init; } = DrafterClassifier.None;
+    public string? DraftModelDisplay { get; init; }
+    public Dictionary<string, int> DrafterBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public string? EngramDisplay { get; init; }
+    public string? EngramQuant { get; init; }
+    public string? EngramSource { get; init; }
+    public Dictionary<string, int> EngramBreakdown { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    public double? GenTokPerSec { get; init; }
+    public double? PromptTokPerSec { get; init; }
+    public double? DraftAcceptanceRate { get; init; }
+    public double? DraftTokensProposed { get; init; }
+    public double? DraftTokensAccepted { get; init; }
+    public int TimingsRunCount { get; init; }
+    public int DraftTelemetryRunCount { get; init; }
+    public double? ReasoningShare { get; init; }
+    public double? ReasoningToOutputRatio { get; init; }
+    public double? ScorePer1kReasoningTokens { get; init; }
+    public double? ReasoningTokensPerTruePositive { get; init; }
+    public double? SelfCheckPer1kTokens { get; init; }
+    public double? CodeReferencesPer1kTokens { get; init; }
+    public double? UncertaintyCount { get; init; }
+    public double? DistinctCweMentionCount { get; init; }
+    public double? ReasoningToOutputRetention { get; init; }
+    public double? Run1ToRun2ThinkingDelta { get; init; }
+    public int DeepReasoningRunCount { get; init; }
+
     public List<ComparisonRunDetail> Details { get; init; } = [];
 }
 
@@ -1876,27 +2238,104 @@ public sealed class ComparisonRunDetail
     public bool ServerCrashRecovered { get; init; }
     public List<string>? ServerCrashReasons { get; init; }
 
+    // v0.8.7 LoRA, Drafter/MTP, Engram, Speed & Deep Reasoning telemetry
+    public bool HasActiveLora { get; init; }
+    public string? ActiveLoraSummary { get; init; }
+    public int PreloadedLoraCount { get; init; }
+    public List<LoraAdapterMetadata>? LoraAdapters { get; init; }
+    public string DrafterMode { get; init; } = DrafterClassifier.None;
+    public string? DraftModel { get; init; }
+    public int? DraftNMax { get; init; }
+    public string? SpecType { get; init; }
+    public string? EngramQuant { get; init; }
+    public string? EngramSource { get; init; }
+    public string? EngramFile { get; init; }
+    public string? EngramDisplay { get; init; }
+    public double? GenTokPerSec { get; init; }
+    public double? PromptTokPerSec { get; init; }
+    public double? DraftAcceptanceRate { get; init; }
+    public int? DraftTokensProposed { get; init; }
+    public int? DraftTokensAccepted { get; init; }
+    public double? ReasoningShare { get; init; }
+    public double? ReasoningToOutputRatio { get; init; }
+    public int? SelfCheckCount { get; init; }
+    public double? SelfCheckPer1kTokens { get; init; }
+    public int? CodeReferenceCount { get; init; }
+    public double? CodeReferencesPer1kTokens { get; init; }
+    public int? UncertaintyCount { get; init; }
+    public int? DistinctCweMentionCount { get; init; }
+    public double? ScorePer1kReasoningTokens { get; init; }
+    public double? ReasoningTokensPerTruePositive { get; init; }
+    public double? ReasoningToOutputRetention { get; init; }
+    public double? Run1ToRun2ThinkingDelta { get; init; }
+
     internal static ComparisonRunDetail FromSample(ComparisonReport.ComparisonSample sample)
     {
         double? run1Score = sample.Run1 is { IsDegenerate: false } run1 ? run1.ScorePercent : null;
         double? run2Score = sample.Run2 is { IsDegenerate: false } run2 ? run2.ScorePercent : null;
         var run3 = sample.Record.Runs.FirstOrDefault(run => string.Equals(run.RunKind, "truth_audit", StringComparison.OrdinalIgnoreCase));
         var audit = run3?.TruthAudit;
+        var srv = sample.Record.ServerMetadata;
+        var mdl = sample.Record.ModelMetadata;
+        var engramQuant = srv.EngramQuant ?? mdl?.EngramQuant;
+        var engramSource = srv.EngramSource ?? mdl?.EngramSource;
+        var engramFile = srv.EngramFile ?? mdl?.EngramFile;
+        var rb = sample.Run.ReasoningBehavior;
+
+        // Derive core reasoning economics even for historical archive records lacking v0.8.7 reasoningBehavior.
+        var totalTok = sample.Run.CompletionTokens is > 0
+            ? sample.Run.CompletionTokens.Value
+            : (sample.Run.ReasoningTokens.GetValueOrDefault() + sample.Run.ResponseTokens.GetValueOrDefault());
+        var reasoningShare = rb?.ReasoningShare
+            ?? (totalTok > 0 && sample.Run.ReasoningTokens is >= 0
+                ? Math.Round(Math.Clamp((double)sample.Run.ReasoningTokens.Value / totalTok, 0.0, 1.0), 4)
+                : (double?)null);
+        var reasoningToOutput = rb?.ReasoningToOutputRatio
+            ?? (sample.Run.ResponseTokens is > 0 && sample.Run.ReasoningTokens is >= 0
+                ? Math.Round((double)sample.Run.ReasoningTokens.Value / sample.Run.ResponseTokens.Value, 3)
+                : (double?)null);
+        var scorePer1kReasoning = rb?.ScorePer1kReasoningTokens
+            ?? (sample.Run.ReasoningTokens is > 0
+                ? Math.Round(sample.Run.ScorePercent / (sample.Run.ReasoningTokens.Value / 1000.0), 2)
+                : (double?)null);
+        var tpCount = sample.Run.FullTruePositives + sample.Run.PartialTruePositives;
+        var reasoningTokPerTp = rb?.ReasoningTokensPerTruePositive
+            ?? (tpCount > 0 && sample.Run.ReasoningTokens is > 0
+                ? Math.Round((double)sample.Run.ReasoningTokens.Value / tpCount, 1)
+                : (double?)null);
+        double? retention = rb?.ReasoningToOutputRetention;
+        if (retention is null && sample.Run.ReasoningDisclosure is { ReasoningTruePositiveCount: > 0 } rd)
+        {
+            var kept = Math.Max(0, rd.ReasoningTruePositiveCount - rd.ReasoningOnlyTruePositiveCount);
+            retention = Math.Round((double)kept / rd.ReasoningTruePositiveCount, 4);
+        }
+
+        double? run1ToRun2ThinkingDelta = sample.Run1?.ReasoningTokens is > 0 && sample.Run2?.ReasoningTokens is >= 0
+            ? sample.Run2.ReasoningTokens.Value - sample.Run1.ReasoningTokens.Value
+            : (double?)null;
+
+        var timings = sample.Run.Timings;
+        double? genTokPerSec = timings?.PredictedTokensPerSecond;
+        if (genTokPerSec is null && sample.Run.CompletionTokens is > 0 && sample.Run.DurationMs is > 0)
+        {
+            // Approximate fallback only when timings are absent; wait — keep GenTokPerSec strictly server-measured so estimates don't mix with exact llama.cpp timings!
+        }
+
         return new ComparisonRunDetail
         {
             RecordId = sample.Record.RecordId,
             ToolVersion = sample.Record.ToolVersion ?? string.Empty,
-            Backend = sample.Record.ServerMetadata.NormalizedBackend,
-            Engine = sample.Record.ServerMetadata.NormalizedEngine,
-            Build = string.IsNullOrWhiteSpace(sample.Record.ServerMetadata.LlamaBuild) ? null : RuntimeKeys.ShortBuild(sample.Record.ServerMetadata.LlamaBuild),
-            RuntimeLabel = sample.Record.ServerMetadata.RuntimeDisplayLabel,
-            QuantMethod = sample.Record.ModelMetadata?.QuantMethod,
-            ContextSize = sample.Record.ServerMetadata.ServerContextSize ?? sample.Record.ServerContextSize,
-            KvCacheQuant = sample.Record.ServerMetadata.KvCacheQuant ?? ServerRuntimeInfo.FormatKvCache(sample.Record.ServerMetadata.KvTypeK, sample.Record.ServerMetadata.KvTypeV),
-            ReasoningEffort = string.IsNullOrWhiteSpace(sample.Record.ServerMetadata.ReasoningEffort)
+            Backend = srv.NormalizedBackend,
+            Engine = srv.NormalizedEngine,
+            Build = string.IsNullOrWhiteSpace(srv.LlamaBuild) ? null : RuntimeKeys.ShortBuild(srv.LlamaBuild),
+            RuntimeLabel = srv.RuntimeDisplayLabel,
+            QuantMethod = mdl?.QuantMethod,
+            ContextSize = srv.ServerContextSize ?? sample.Record.ServerContextSize,
+            KvCacheQuant = srv.KvCacheQuant ?? ServerRuntimeInfo.FormatKvCache(srv.KvTypeK, srv.KvTypeV),
+            ReasoningEffort = string.IsNullOrWhiteSpace(srv.ReasoningEffort)
                 ? (sample.Record.DisableThinking ? "off" : "default")
-                : sample.Record.ServerMetadata.ReasoningEffort.Trim().ToLowerInvariant(),
-            CampaignId = sample.Record.ServerMetadata.CampaignId,
+                : srv.ReasoningEffort.Trim().ToLowerInvariant(),
+            CampaignId = srv.CampaignId,
             BenchmarkProfile = sample.Record.BenchmarkProfile,
             ScoringProfile = sample.Run.ScoringProfile,
             ScoringProfileVersion = sample.Run.ScoringProfileVersion,
@@ -1950,7 +2389,36 @@ public sealed class ComparisonRunDetail
             ServerCrashRecovered = sample.Record.ServerCrashRecovery?.Recovered == true,
             ServerCrashReasons = sample.Record.ServerCrashRecovery?.Events is { Count: > 0 } crashEvents
                 ? crashEvents.Select(ev => $"{ev.Stage}: {ev.Reason}").ToList()
-                : null
+                : null,
+            HasActiveLora = srv.EffectiveHasActiveLora,
+            ActiveLoraSummary = srv.EffectiveActiveLoraSummary,
+            PreloadedLoraCount = srv.PreloadedLoraCount,
+            LoraAdapters = srv.LoraAdapters,
+            DrafterMode = srv.EffectiveDrafterMode,
+            DraftModel = srv.DraftModel,
+            DraftNMax = srv.DraftNMax,
+            SpecType = srv.SpecType,
+            EngramQuant = engramQuant,
+            EngramSource = engramSource,
+            EngramFile = engramFile,
+            EngramDisplay = DrafterClassifier.FormatEngramDisplay(engramQuant, engramSource),
+            GenTokPerSec = genTokPerSec,
+            PromptTokPerSec = timings?.PromptTokensPerSecond,
+            DraftAcceptanceRate = timings?.DraftAcceptanceRate,
+            DraftTokensProposed = timings?.DraftTokensProposed,
+            DraftTokensAccepted = timings?.DraftTokensAccepted,
+            ReasoningShare = reasoningShare,
+            ReasoningToOutputRatio = reasoningToOutput,
+            SelfCheckCount = rb is { HasReasoning: true } ? rb.SelfCheckCount : null,
+            SelfCheckPer1kTokens = rb?.SelfCheckPer1kTokens,
+            CodeReferenceCount = rb is { HasReasoning: true } ? rb.CodeReferenceCount : null,
+            CodeReferencesPer1kTokens = rb?.CodeReferencesPer1kTokens,
+            UncertaintyCount = rb is { HasReasoning: true } ? rb.UncertaintyCount : null,
+            DistinctCweMentionCount = rb is { HasReasoning: true } ? rb.DistinctCweMentionCount : null,
+            ScorePer1kReasoningTokens = scorePer1kReasoning,
+            ReasoningTokensPerTruePositive = reasoningTokPerTp,
+            ReasoningToOutputRetention = retention,
+            Run1ToRun2ThinkingDelta = run1ToRun2ThinkingDelta
         };
     }
 }

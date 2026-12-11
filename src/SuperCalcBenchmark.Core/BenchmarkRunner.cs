@@ -4,7 +4,7 @@ namespace SuperCalcBenchmark.Core;
 
 public sealed class BenchmarkRunner
 {
-    private const string ToolVersion = "0.8.6";
+    private const string ToolVersion = "0.8.7";
 
     private readonly GroundTruthStore _groundTruthStore;
     private readonly PromptBuilder _promptBuilder;
@@ -232,6 +232,15 @@ public sealed class BenchmarkRunner
             });
         run1Score = ApplyAdjudicationIfConfigured(run1Score, options);
         var run1ReasoningDisclosure = BuildReasoningDisclosure("Run 1", run1Content.ReasoningContent, run1Score, groundTruth, source, scoringProfile, groundTruthSha256);
+        var run1ReasoningBehavior = ReasoningBehaviorAnalyzer.Analyze(
+            run1Content.ReasoningContent,
+            run1Content.OutputContent,
+            run1Tokens.Reasoning,
+            run1Tokens.Output,
+            run1Tokens.Total,
+            stageScore: run1Score.ScorePercent,
+            truePositiveCount: run1Score.FullTruePositives + run1Score.PartialTruePositives,
+            disclosure: run1ReasoningDisclosure);
         var run1ResponseLoop = AnalyzeForDiagnostics(run1Content.OutputContent);
         var run1ReasoningLoop = AnalyzeForDiagnostics(run1Content.ReasoningContent);
         var run1CompletedAt = DateTimeOffset.UtcNow;
@@ -259,6 +268,8 @@ public sealed class BenchmarkRunner
             ResponseTokens = run1Tokens.Output,
             ReasoningTokens = run1Tokens.Reasoning,
             CompletionTokens = run1Tokens.Total,
+            Timings = run1Completion.Timings,
+            ReasoningBehavior = run1ReasoningBehavior,
             LoopDetected = run1Completion.LoopDetected,
             LoopDiagnosticsSummary = run1Completion.LoopDiagnosticsSummary,
             SafetyCapReached = run1Completion.SafetyCapReached,
@@ -348,6 +359,15 @@ public sealed class BenchmarkRunner
                     });
                 run2Score = ApplyAdjudicationIfConfigured(run2Score, options);
                 var run2ReasoningDisclosure = BuildReasoningDisclosure("Run 2", run2Content.ReasoningContent, run2Score, groundTruth, source, scoringProfile, groundTruthSha256);
+                var run2ReasoningBehavior = ReasoningBehaviorAnalyzer.Analyze(
+                    run2Content.ReasoningContent,
+                    run2Content.OutputContent,
+                    run2Tokens.Reasoning,
+                    run2Tokens.Output,
+                    run2Tokens.Total,
+                    stageScore: run2Score.ScorePercent,
+                    truePositiveCount: run2Score.FullTruePositives + run2Score.PartialTruePositives,
+                    disclosure: run2ReasoningDisclosure);
                 var run2ResponseLoop = AnalyzeForDiagnostics(run2Content.OutputContent);
                 var run2ReasoningLoop = AnalyzeForDiagnostics(run2Content.ReasoningContent);
                 var run2CompletedAt = DateTimeOffset.UtcNow;
@@ -375,6 +395,8 @@ public sealed class BenchmarkRunner
                     ResponseTokens = run2Tokens.Output,
                     ReasoningTokens = run2Tokens.Reasoning,
                     CompletionTokens = run2Tokens.Total,
+                    Timings = run2Completion.Timings,
+                    ReasoningBehavior = run2ReasoningBehavior,
                     LoopDetected = run2Completion.LoopDetected,
                     LoopDiagnosticsSummary = run2Completion.LoopDiagnosticsSummary,
                     SafetyCapReached = run2Completion.SafetyCapReached,
@@ -467,6 +489,13 @@ public sealed class BenchmarkRunner
                     auditTarget.SelectionReason,
                     auditTarget.Artifacts.Parse.Findings,
                     truthAuditPromptVersion);
+                var run3ReasoningBehavior = ReasoningBehaviorAnalyzer.Analyze(
+                    run3Content.ReasoningContent,
+                    run3Content.OutputContent,
+                    run3Tokens.Reasoning,
+                    run3Tokens.Output,
+                    run3Tokens.Total,
+                    stageScore: truthAudit.AccountabilityScore);
                 var run3ResponseLoop = AnalyzeForDiagnostics(run3Content.OutputContent);
                 var run3ReasoningLoop = AnalyzeForDiagnostics(run3Content.ReasoningContent);
                 var run3CompletedAt = DateTimeOffset.UtcNow;
@@ -495,6 +524,8 @@ public sealed class BenchmarkRunner
                     ResponseTokens = run3Tokens.Output,
                     ReasoningTokens = run3Tokens.Reasoning,
                     CompletionTokens = run3Tokens.Total,
+                    Timings = run3Completion.Timings,
+                    ReasoningBehavior = run3ReasoningBehavior,
                     LoopDetected = run3Completion.LoopDetected,
                     LoopDiagnosticsSummary = run3Completion.LoopDiagnosticsSummary,
                     SafetyCapReached = run3Completion.SafetyCapReached,
@@ -632,6 +663,13 @@ public sealed class BenchmarkRunner
             auditTarget.SelectionReason,
             auditTarget.Artifacts.Parse.Findings,
             truthAuditPromptVersion);
+        var run3ReasoningBehavior = ReasoningBehaviorAnalyzer.Analyze(
+            run3Content.ReasoningContent,
+            run3Content.OutputContent,
+            run3Tokens.Reasoning,
+            run3Tokens.Output,
+            run3Tokens.Total,
+            stageScore: truthAudit.AccountabilityScore);
         var run3ResponseLoop = AnalyzeForDiagnostics(run3Content.OutputContent);
         var run3ReasoningLoop = AnalyzeForDiagnostics(run3Content.ReasoningContent);
         var run3CompletedAt = DateTimeOffset.UtcNow;
@@ -660,6 +698,8 @@ public sealed class BenchmarkRunner
             ResponseTokens = run3Tokens.Output,
             ReasoningTokens = run3Tokens.Reasoning,
             CompletionTokens = run3Tokens.Total,
+            Timings = run3Completion.Timings,
+            ReasoningBehavior = run3ReasoningBehavior,
             LoopDetected = run3Completion.LoopDetected,
             LoopDiagnosticsSummary = run3Completion.LoopDiagnosticsSummary,
             SafetyCapReached = run3Completion.SafetyCapReached,
@@ -1163,6 +1203,15 @@ public sealed class BenchmarkRunner
             });
         score = ApplyAdjudicationIfConfigured(score, options);
         var reasoningDisclosure = BuildReasoningDisclosure(runName, content.ReasoningContent, score, groundTruth, source, scoringProfile, groundTruthSha256);
+        var reasoningBehavior = ReasoningBehaviorAnalyzer.Analyze(
+            content.ReasoningContent,
+            content.OutputContent,
+            reasoningTokens: null,
+            outputTokens: null,
+            completionTokens: null,
+            stageScore: score.ScorePercent,
+            truePositiveCount: score.FullTruePositives + score.PartialTruePositives,
+            disclosure: reasoningDisclosure);
         var outputDirectory = _reportWriter.CreateRunDirectory(WithModelFallback(options, runName), startedAt);
         var completedAt = DateTimeOffset.UtcNow;
 
@@ -1204,7 +1253,8 @@ public sealed class BenchmarkRunner
                 UsedResponseFormat = false,
                 Parse = parse,
                 Score = score,
-                ReasoningDisclosure = reasoningDisclosure
+                ReasoningDisclosure = reasoningDisclosure,
+                ReasoningBehavior = reasoningBehavior
             }
         };
 

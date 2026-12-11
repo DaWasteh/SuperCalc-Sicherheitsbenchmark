@@ -16,6 +16,11 @@ internal static partial class TestRunner
         Console.OutputEncoding = System.Text.Encoding.UTF8;
 
         Run("release versions agree", ReleaseVersionsAgree);
+        Run("v0.8.7 GGUF inspector detects external and embedded engram quant and LoRA metadata", V087GgufInspectorDetectsEngramAndLoraMetadata);
+        Run("v0.8.7 LlamaCppClient parses timings and speculative draft acceptance across SSE and JSON", V087LlamaClientParsesTimingsAndDraftAcceptance);
+        Run("v0.8.7 ServerRuntimeProbe merges live /lora-adapters, CLI drafter/engram flags, and AutoTuner status", V087ServerRuntimeProbeMergesLoraDrafterAndEngram);
+        Run("v0.8.7 ReasoningBehaviorAnalyzer computes grounding, self-checks, efficiency, and retention", V087ReasoningBehaviorAnalyzerComputesMetrics);
+        Run("v0.8.7 ComparisonReport separates active LoRA series, builds Base-vs-LoRA pairs, and ComparisonHtmlWriter validates", V087ComparisonSeparatesLoraAndBuildsHtml);
         Run("v0.8.6 runtime env overrides surface safely in summary & report while filtering secrets and device selectors", V086RuntimeEnvironmentOverridesSurfaceSafelyInSummaryAndReport);
         Run("v0.8.5 Comparison HTML heatmap rows, distinct series colors, viewport-fit modals, and show-all previews", V085ComparisonHtmlHeatmapColorsModalsAndShowAll);
         Run("v0.8.4 Run 2 mid-stream crash restarts server and resumes at Run 2 without score impact", V084Run2MidStreamCrashResumesAtRun2WithoutScoreImpact);
@@ -2775,7 +2780,7 @@ internal static partial class TestRunner
 
     private static void ReleaseVersionsAgree()
     {
-        const string expected = "0.8.6";
+        const string expected = "0.8.7";
         var runnerField = typeof(BenchmarkRunner).GetField("ToolVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert(runnerField?.GetRawConstantValue() as string == expected, "BenchmarkRunner.ToolVersion must match the release version.");
         Assert(new BenchmarkRunResult().ToolVersion == expected, "BenchmarkRunResult.ToolVersion must match the release version.");

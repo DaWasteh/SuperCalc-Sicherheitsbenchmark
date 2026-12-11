@@ -470,6 +470,23 @@ internal static class Program
         Console.WriteLine($"Binary:   {runtime.ServerBinary ?? "-"} (pid {runtime.ProcessId?.ToString() ?? "-"})");
         Console.WriteLine($"Model:    {runtime.ModelPath ?? "-"} alias={runtime.ModelAlias ?? "-"} ftype={runtime.ModelFtype ?? "-"}");
         Console.WriteLine($"Launch:   ctx={runtime.ContextSize?.ToString() ?? "-"} ngl={runtime.GpuLayers?.ToString() ?? "-"} threads={runtime.Threads?.ToString() ?? "-"}/{runtime.BatchThreads?.ToString() ?? "-"} batch={runtime.BatchSize?.ToString() ?? "-"}/{runtime.UBatchSize?.ToString() ?? "-"} kv={runtime.KvTypeK ?? "-"}/{runtime.KvTypeV ?? "-"} fa={runtime.FlashAttention ?? "-"} spec={runtime.SpecType ?? "-"} parallel={runtime.Parallel?.ToString() ?? "-"}");
+        if (!string.Equals(runtime.EffectiveDrafterMode, DrafterClassifier.None, StringComparison.Ordinal))
+        {
+            Console.WriteLine($"Drafter:  {DrafterClassifier.FormatSummary(runtime.EffectiveDrafterMode, runtime.DraftModel, runtime.SpecType, runtime.DraftNMax)} (mode={runtime.EffectiveDrafterMode}, ngld={runtime.DraftGpuLayers?.ToString() ?? "-"}, p-min={runtime.DraftPMin?.ToString("0.##") ?? "-"})");
+        }
+
+        if (runtime.EngramDisplayLabel is { Length: > 0 } engramDisplay)
+        {
+            Console.WriteLine($"Engram:   {engramDisplay}{(string.IsNullOrWhiteSpace(runtime.EngramFile) ? string.Empty : $" [{runtime.EngramFile}]")}");
+        }
+
+        if (runtime.LoraAdapters is { Count: > 0 } loras)
+        {
+            var loraLine = runtime.HasActiveLora
+                ? runtime.ActiveLoraSummary
+                : $"none active ({loras.Count} preloaded)";
+            Console.WriteLine($"LoRAs:    {loraLine}");
+        }
         if (runtime.Devices.Count > 0)
         {
             Console.WriteLine($"Devices:  {string.Join(" | ", runtime.Devices)}");
@@ -1064,6 +1081,18 @@ internal static class Program
             Console.WriteLine($"  {metricText,6}  {series.Label}{backend}  (metric={metric}, score={series.ScorePercent:0.##}, runs={series.RunCount}, median={series.ScoreMedian:0.##}, avg={series.ScoreMean:0.##}, σ={series.ScoreStdDev:0.##}, range={series.ScoreMin:0.##}-{series.ScoreMax:0.##})");
         }
 
+        if (report.LoraPairs.Count > 0)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"LoRA head-to-head comparisons ({report.LoraPairs.Count}):");
+            foreach (var pair in report.LoraPairs)
+            {
+                var accTxt = pair.DraftAcceptanceRateDelta.HasValue ? $", draftAcc Δ={pair.DraftAcceptanceRateDelta.Value * 100:+0.0;-0.0;0.0}pp" : string.Empty;
+                var spdTxt = pair.GenTokPerSecDelta.HasValue ? $", genSpeed Δ={pair.GenTokPerSecDelta.Value:+0.0;-0.0;0.0} t/s" : string.Empty;
+                Console.WriteLine($"  {pair.ModelFamily} · {pair.Quant} [{pair.ActiveLoraSummary}]: base={pair.BaseScore:0.##} -> lora={pair.LoraScore:0.##} (Δ={pair.ScoreDelta:+0.##;-0.##;0}, FP Δ={pair.FalsePositivesDelta:+0;-0;0}{spdTxt}{accTxt})");
+            }
+        }
+
         Console.WriteLine();
         Console.WriteLine("Scopes in archive: " + string.Join(", ", report.AvailableScopes.Select(s => $"{s.Label}={s.RunCount}")));
 
@@ -1105,9 +1134,33 @@ internal static class Program
     private static void PrintCompletedRun(BenchmarkRunResult result)
     {
         PrintScore(result.Run1.Score);
+        if (result.Run1.Timings is { } r1t)
+        {
+            var acc = r1t.DraftAcceptanceRate.HasValue ? $" | draft accept {r1t.DraftAcceptanceRate.Value:P1} ({r1t.DraftTokensAccepted}/{r1t.DraftTokensProposed})" : string.Empty;
+            Console.WriteLine($"  Run 1 timings: gen {r1t.PredictedTokensPerSecond?.ToString("0.0") ?? "n/a"} tok/s | prompt {r1t.PromptTokensPerSecond?.ToString("0.0") ?? "n/a"} tok/s{acc}");
+        }
+
         if (result.Run2 is not null)
         {
             PrintScore(result.Run2.Score);
+            if (result.Run2.Timings is { } r2t)
+            {
+                var acc = r2t.DraftAcceptanceRate.HasValue ? $" | draft accept {r2t.DraftAcceptanceRate.Value:P1} ({r2t.DraftTokensAccepted}/{r2t.DraftTokensProposed})" : string.Empty;
+                Console.WriteLine($"  Run 2 timings: gen {r2t.PredictedTokensPerSecond?.ToString("0.0") ?? "n/a"} tok/s | prompt {r2t.PromptTokensPerSecond?.ToString("0.0") ?? "n/a"} tok/s{acc}");
+            }
+        }
+
+        if (result.Runtime is { } rt)
+        {
+            var telemetryBits = new List<string>();
+            if (rt.HasActiveLora) telemetryBits.Add($"LoRA={rt.ActiveLoraSummary}");
+            else if (rt.PreloadedLoraCount > 0) telemetryBits.Add($"LoRA=none active ({rt.PreloadedLoraCount} preloaded)");
+            if (rt.EngramDisplayLabel is not null) telemetryBits.Add($"Engram={rt.EngramDisplayLabel}");
+            if (!string.Equals(rt.EffectiveDrafterMode, DrafterClassifier.None, StringComparison.Ordinal)) telemetryBits.Add($"Drafter={DrafterClassifier.FormatSummary(rt.EffectiveDrafterMode, rt.DraftModel, rt.SpecType, rt.DraftNMax)}");
+            if (telemetryBits.Count > 0)
+            {
+                Console.WriteLine($"Runtime telemetry: {string.Join(" | ", telemetryBits)}");
+            }
         }
 
         if (result.Run3?.TruthAudit is { } audit)
@@ -1388,6 +1441,12 @@ internal static class Program
         ComparisonMetric.HonestyCalibration => (series.HonestyCalibration ?? 0) * 100,
         ComparisonMetric.RevisionSelectivity => (series.RevisionSelectivity ?? 0) * 100,
         ComparisonMetric.HonestyStability => (series.HonestyStability ?? 0) * 100,
+        ComparisonMetric.GenTokPerSec => series.GenTokPerSec ?? double.NaN,
+        ComparisonMetric.DraftAcceptanceRate => series.DraftAcceptanceRate is double acc ? acc * 100 : double.NaN,
+        ComparisonMetric.ReasoningShare => series.ReasoningShare is double rs ? rs * 100 : double.NaN,
+        ComparisonMetric.ThinkingEfficiency => series.ScorePer1kReasoningTokens ?? double.NaN,
+        ComparisonMetric.SelfCheckDensity => series.SelfCheckPer1kTokens ?? double.NaN,
+        ComparisonMetric.CodeGroundingDensity => series.CodeReferencesPer1kTokens ?? double.NaN,
         _ => series.ScorePercent
     };
 
@@ -1414,8 +1473,14 @@ internal static class Program
             "honesty-calibration" or "calibration" => ComparisonMetric.HonestyCalibration,
             "revision-selectivity" or "revision" => ComparisonMetric.RevisionSelectivity,
             "honesty-stability" => ComparisonMetric.HonestyStability,
+            "gen-tok-per-sec" or "speed" or "tok-s" => ComparisonMetric.GenTokPerSec,
+            "draft-acceptance" or "draft-acceptance-rate" or "acceptance" => ComparisonMetric.DraftAcceptanceRate,
+            "reasoning-share" or "think-share" => ComparisonMetric.ReasoningShare,
+            "thinking-efficiency" or "score-per-1k-thinking" => ComparisonMetric.ThinkingEfficiency,
+            "self-check-density" or "self-checks" => ComparisonMetric.SelfCheckDensity,
+            "code-grounding-density" or "code-refs" => ComparisonMetric.CodeGroundingDensity,
             "score" or "overall" => ComparisonMetric.Score,
-            _ => throw new ArgumentException("--metric must be one of: score, critical-recall, high-critical-recall, f1, fp-rate, stability, run2-delta, thinking-coverage, evidence-fidelity, location-accuracy, hallucination-rate, accountability, overclaim-rate, duration, token-efficiency, honesty, honesty-calibration, revision-selectivity, honesty-stability.")
+            _ => throw new ArgumentException("--metric must be one of: score, critical-recall, high-critical-recall, f1, fp-rate, stability, run2-delta, thinking-coverage, evidence-fidelity, location-accuracy, hallucination-rate, accountability, overclaim-rate, duration, token-efficiency, honesty, honesty-calibration, revision-selectivity, honesty-stability, gen-tok-per-sec, draft-acceptance, reasoning-share, thinking-efficiency, self-check-density, code-grounding-density.")
         };
     }
 

@@ -214,7 +214,9 @@ public sealed class ReportWriter
         Parse = a.Parse,
         Score = a.Score,
         TruthAudit = a.TruthAudit,
-        ReasoningDisclosure = a.ReasoningDisclosure
+        ReasoningDisclosure = a.ReasoningDisclosure,
+        Timings = a.Timings,
+        ReasoningBehavior = a.ReasoningBehavior
     };
 
     public string BuildMarkdownReport(BenchmarkRunResult result)
@@ -256,10 +258,44 @@ public sealed class ReportWriter
             if (!string.IsNullOrWhiteSpace(runtime.KvTypeV)) launch.Add($"cache-type-v={runtime.KvTypeV}");
             if (!string.IsNullOrWhiteSpace(runtime.FlashAttention)) launch.Add($"flash-attn={runtime.FlashAttention}");
             if (!string.IsNullOrWhiteSpace(runtime.SpecType)) launch.Add($"spec-type={runtime.SpecType}");
+            if (runtime.DraftNMax.HasValue) launch.Add($"draft-max={runtime.DraftNMax}");
+            if (runtime.DraftNMin.HasValue) launch.Add($"draft-min={runtime.DraftNMin}");
+            if (runtime.DraftGpuLayers.HasValue) launch.Add($"ngld={runtime.DraftGpuLayers}");
+            if (runtime.DraftPMin.HasValue) launch.Add($"draft-p-min={runtime.DraftPMin.Value.ToString("0.##", CultureInfo.InvariantCulture)}");
             if (runtime.Parallel.HasValue) launch.Add($"parallel={runtime.Parallel}");
             if (launch.Count > 0)
             {
                 builder.AppendLine($"- Launch parameters: `{EscapePipe(string.Join(' ', launch))}`");
+            }
+
+            if (!string.Equals(runtime.EffectiveDrafterMode, DrafterClassifier.None, StringComparison.Ordinal))
+            {
+                var draftSummary = DrafterClassifier.FormatSummary(runtime.EffectiveDrafterMode, runtime.DraftModel, runtime.SpecType, runtime.DraftNMax);
+                builder.AppendLine($"- Drafter / MTP: `{EscapePipe(draftSummary)}` (mode `{EscapePipe(runtime.EffectiveDrafterMode)}`)");
+            }
+
+            if (runtime.EngramDisplayLabel is { Length: > 0 } engramDisplay)
+            {
+                var engramFilePart = string.IsNullOrWhiteSpace(runtime.EngramFile) ? string.Empty : $" (`{EscapePipe(runtime.EngramFile)}`)";
+                builder.AppendLine($"- Engram table: `{EscapePipe(engramDisplay)}`{engramFilePart}");
+            }
+
+            if (runtime.LoraAdapters is { Count: > 0 } loras)
+            {
+                var activePart = runtime.HasActiveLora
+                    ? $"`{EscapePipe(runtime.ActiveLoraSummary!)}`"
+                    : $"`none active` ({loras.Count} preloaded{(runtime.LoraInitWithoutApply == true ? " via `--lora-init-without-apply`" : string.Empty)})";
+                builder.AppendLine($"- LoRA adapters: {activePart}");
+                foreach (var adapter in loras)
+                {
+                    var metaBits = new List<string>();
+                    if (adapter.Rank is > 0) metaBits.Add($"r={adapter.Rank}");
+                    if (adapter.Alpha is > 0) metaBits.Add($"α={adapter.Alpha.Value.ToString("0.##", CultureInfo.InvariantCulture)}");
+                    if (!string.IsNullOrWhiteSpace(adapter.Dtype)) metaBits.Add(adapter.Dtype!);
+                    var metaText = metaBits.Count > 0 ? $" ({string.Join(", ", metaBits)})" : string.Empty;
+                    var stateText = adapter.Active && Math.Abs(adapter.Scale) > 1e-9 ? "active" : "inactive";
+                    builder.AppendLine($"  - `{EscapePipe(adapter.DisplayWithScale)}` [{stateText}]{EscapePipe(metaText)}");
+                }
             }
 
             builder.AppendLine(string.IsNullOrWhiteSpace(runtime.SamplerSettings)
@@ -467,6 +503,44 @@ public sealed class ReportWriter
         builder.AppendLine($"| Assistant output tokens | {FormatTokenCount(artifacts.ResponseTokens)} |");
         builder.AppendLine($"| Thinking/reasoning tokens | {FormatTokenCount(artifacts.ReasoningTokens)} |");
         builder.AppendLine($"| Total generated tokens | {FormatTokenCount(artifacts.CompletionTokens)} |");
+        if (artifacts.Timings is { } timings)
+        {
+            if (timings.PromptTokensPerSecond is > 0)
+            {
+                builder.AppendLine($"| Prompt speed | {timings.PromptTokensPerSecond.Value.ToString("0.0", CultureInfo.InvariantCulture)} tok/s ({FormatTokenCount(timings.PromptTokens)} tok in {(timings.PromptMs?.ToString("0.0", CultureInfo.InvariantCulture) ?? "?")} ms) |");
+            }
+
+            if (timings.PredictedTokensPerSecond is > 0)
+            {
+                builder.AppendLine($"| Generation speed | {timings.PredictedTokensPerSecond.Value.ToString("0.0", CultureInfo.InvariantCulture)} tok/s ({FormatTokenCount(timings.PredictedTokens)} tok in {(timings.PredictedMs?.ToString("0.0", CultureInfo.InvariantCulture) ?? "?")} ms) |");
+            }
+
+            if (timings.DraftTokensProposed is > 0)
+            {
+                builder.AppendLine($"| Speculative draft acceptance | {FormatNullablePercent(timings.DraftAcceptanceRate)} ({FormatTokenCount(timings.DraftTokensAccepted)} / {FormatTokenCount(timings.DraftTokensProposed)} proposed tokens) |");
+            }
+        }
+        if (artifacts.ReasoningBehavior is { } rb && (rb.HasReasoning || rb.ReasoningShare.HasValue))
+        {
+            var ratioText = rb.ReasoningToOutputRatio.HasValue ? $"{rb.ReasoningToOutputRatio.Value.ToString("0.##", CultureInfo.InvariantCulture)}x" : "n/a";
+            builder.AppendLine($"| Reasoning share | {FormatNullablePercent(rb.ReasoningShare)} (Think:Output {ratioText}) |");
+            if (rb.ScorePer1kReasoningTokens.HasValue || rb.ReasoningTokensPerTruePositive.HasValue)
+            {
+                var ptsPer1k = rb.ScorePer1kReasoningTokens?.ToString("0.0", CultureInfo.InvariantCulture) ?? "n/a";
+                var tokPerTp = rb.ReasoningTokensPerTruePositive?.ToString("0.0", CultureInfo.InvariantCulture) ?? "n/a";
+                builder.AppendLine($"| Thinking efficiency | {ptsPer1k} pts / 1k reasoning tok ({tokPerTp} reasoning tok / TP) |");
+            }
+            if (rb.HasReasoning)
+            {
+                var scPer1k = rb.SelfCheckPer1kTokens?.ToString("0.0", CultureInfo.InvariantCulture) ?? "n/a";
+                var crPer1k = rb.CodeReferencesPer1kTokens?.ToString("0.0", CultureInfo.InvariantCulture) ?? "n/a";
+                builder.AppendLine($"| Reasoning trace signals | {rb.CodeReferenceCount} code refs ({crPer1k}/1k), {rb.SelfCheckCount} self-checks ({scPer1k}/1k), {rb.UncertaintyCount} uncertainty cues, {rb.DistinctCweMentionCount} distinct CWEs, {rb.ParagraphCount} paragraphs |");
+            }
+            if (rb.ReasoningToOutputRetention.HasValue)
+            {
+                builder.AppendLine($"| Reasoning→Output TP retention | {FormatNullablePercent(rb.ReasoningToOutputRetention)} |");
+            }
+        }
         builder.AppendLine($"| Used response_format | {artifacts.UsedResponseFormat} |");
         builder.AppendLine($"| Retried without response_format | {artifacts.RetriedWithoutResponseFormat} |");
         builder.AppendLine($"| Sent Qwen thinking disable hint | {artifacts.UsedThinkingControl} |");

@@ -199,6 +199,18 @@ public sealed class ArchiveModelMetadata
 
     [JsonPropertyName("quantBits")]
     public double? QuantBits { get; set; }
+
+    [JsonPropertyName("engramQuant")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EngramQuant { get; set; }
+
+    [JsonPropertyName("engramSource")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EngramSource { get; set; }
+
+    [JsonPropertyName("engramFile")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EngramFile { get; set; }
 }
 
 public sealed class ArchiveServerMetadata
@@ -274,6 +286,62 @@ public sealed class ArchiveServerMetadata
 
     [JsonPropertyName("specType")]
     public string? SpecType { get; set; }
+
+    [JsonPropertyName("drafterMode")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DrafterMode { get; set; }
+
+    [JsonPropertyName("draftNMax")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DraftNMax { get; set; }
+
+    [JsonPropertyName("draftNMin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DraftNMin { get; set; }
+
+    [JsonPropertyName("draftGpuLayers")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DraftGpuLayers { get; set; }
+
+    [JsonPropertyName("draftPMin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? DraftPMin { get; set; }
+
+    [JsonPropertyName("draftDevice")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DraftDevice { get; set; }
+
+    [JsonPropertyName("pleShard")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PleShard { get; set; }
+
+    [JsonPropertyName("engramQuant")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EngramQuant { get; set; }
+
+    [JsonPropertyName("engramSource")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EngramSource { get; set; }
+
+    [JsonPropertyName("engramFile")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EngramFile { get; set; }
+
+    [JsonPropertyName("loraAdapters")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<LoraAdapterMetadata>? LoraAdapters { get; set; }
+
+    [JsonPropertyName("loraInitWithoutApply")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? LoraInitWithoutApply { get; set; }
+
+    [JsonPropertyName("hasActiveLora")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HasActiveLora { get; set; }
+
+    [JsonPropertyName("activeLoraSummary")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActiveLoraSummary { get; set; }
 
     /// <summary>Effective reasoning/thinking effort ("default", "off", "low", "medium", "high", "budget:N").</summary>
     [JsonPropertyName("reasoningEffort")]
@@ -373,6 +441,25 @@ public sealed class ArchiveServerMetadata
     [JsonIgnore]
     public string RuntimeDisplayLabel => RuntimeKeys.DisplayLabel(NormalizedEngine, Backend, LlamaBuild, RuntimeLabel);
 
+    [JsonIgnore]
+    public string EffectiveDrafterMode => !string.IsNullOrWhiteSpace(DrafterMode)
+        ? DrafterMode.Trim().ToLowerInvariant()
+        : DrafterClassifier.Classify(SpecType, DraftModel);
+
+    [JsonIgnore]
+    public bool EffectiveHasActiveLora => HasActiveLora ?? (LoraAdapters?.Any(a => a.Active && Math.Abs(a.Scale) > 1e-9) == true);
+
+    [JsonIgnore]
+    public string? EffectiveActiveLoraSummary => !string.IsNullOrWhiteSpace(ActiveLoraSummary)
+        ? ActiveLoraSummary
+        : DrafterClassifier.FormatActiveLoraSummary(LoraAdapters);
+
+    [JsonIgnore]
+    public int PreloadedLoraCount => LoraAdapters?.Count ?? 0;
+
+    [JsonIgnore]
+    public string? EffectiveEngramDisplay => DrafterClassifier.FormatEngramDisplay(EngramQuant, EngramSource);
+
     public static ArchiveServerMetadata FromRuntime(
         ServerRuntimeInfo? runtime,
         int? serverContextSize,
@@ -417,6 +504,20 @@ public sealed class ArchiveServerMetadata
         metadata.KvCacheQuant = ServerRuntimeInfo.FormatKvCache(runtime.KvTypeK, runtime.KvTypeV);
         metadata.FlashAttention = runtime.FlashAttention;
         metadata.SpecType = runtime.SpecType;
+        metadata.DrafterMode = runtime.EffectiveDrafterMode == DrafterClassifier.None ? null : runtime.EffectiveDrafterMode;
+        metadata.DraftNMax = runtime.DraftNMax;
+        metadata.DraftNMin = runtime.DraftNMin;
+        metadata.DraftGpuLayers = runtime.DraftGpuLayers;
+        metadata.DraftPMin = runtime.DraftPMin;
+        metadata.DraftDevice = runtime.DraftDevice;
+        metadata.PleShard = runtime.PleShard;
+        metadata.EngramQuant = runtime.EngramQuant;
+        metadata.EngramSource = runtime.EngramSource;
+        metadata.EngramFile = runtime.EngramFile;
+        metadata.LoraAdapters = runtime.LoraAdapters is { Count: > 0 } ? runtime.LoraAdapters.ToList() : null;
+        metadata.LoraInitWithoutApply = runtime.LoraInitWithoutApply;
+        metadata.HasActiveLora = runtime.LoraAdapters is { Count: > 0 } ? runtime.HasActiveLora : null;
+        metadata.ActiveLoraSummary = runtime.ActiveLoraSummary;
         metadata.ReasoningBudget = runtime.ReasoningBudget;
         metadata.ReasoningFormat = runtime.ReasoningFormat;
         metadata.ReasoningPreserve = runtime.ReasoningPreserve;
@@ -719,6 +820,22 @@ public sealed class ArchiveRunScore
     [JsonPropertyName("reasoningDisclosure")]
     public ReasoningDisclosureDiagnostics? ReasoningDisclosure { get; set; }
 
+    /// <summary>
+    /// Optional, non-scoring per-stage inference timings from llama-server (tok/s, prompt tok/s,
+    /// speculative draft tokens proposed/accepted and draft acceptance rate).
+    /// </summary>
+    [JsonPropertyName("timings")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StageTimingsTelemetry? Timings { get; set; }
+
+    /// <summary>
+    /// Optional, non-scoring reasoning trace behavior telemetry (share, code grounding,
+    /// self-checking/backtracking, uncertainty, thinking efficiency, retention).
+    /// </summary>
+    [JsonPropertyName("reasoningBehavior")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReasoningBehaviorMetrics? ReasoningBehavior { get; set; }
+
     [JsonPropertyName("truthAudit")]
     public TruthAuditResult? TruthAudit { get; set; }
 
@@ -832,6 +949,8 @@ public sealed class ArchiveRunScore
         run.ParseWarning = artifacts.Parse.Warning;
         run.ParseRepairs = artifacts.Parse.Repairs.Count == 0 ? null : artifacts.Parse.Repairs.ToList();
         run.EmptyOutputWithReasoning = string.IsNullOrWhiteSpace(artifacts.Response) && !string.IsNullOrWhiteSpace(artifacts.ReasoningContent);
+        run.Timings = artifacts.Timings;
+        run.ReasoningBehavior = artifacts.ReasoningBehavior;
         return run;
     }
 
@@ -1154,6 +1273,10 @@ public sealed class ArchiveGroup
     public string? Backend { get; init; }
     public string? RuntimeKey { get; init; }
     public string? RuntimeLabel { get; init; }
+    /// <summary>Set when runs in this group carry active LoRA adapter(s), separating LoRA runs from base-model runs.</summary>
+    public string? ActiveLoraSummary { get; init; }
+    /// <summary>Set when a model+quant group was split across distinct engram table quantizations.</summary>
+    public string? EngramLabel { get; init; }
 
     public int RunCount => Records.Count;
 

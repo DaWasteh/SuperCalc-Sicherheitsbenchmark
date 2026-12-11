@@ -460,6 +460,12 @@
                             <ComboBoxItem Content="Revision Selectivity" />
                             <ComboBoxItem Content="Honesty Stability" />
                             <ComboBoxItem Content="Tokeneffizienz" />
+                            <ComboBoxItem Content="Gen Speed (tok/s)" />
+                            <ComboBoxItem Content="Draft Acceptance %" />
+                            <ComboBoxItem Content="Reasoning-Anteil %" />
+                            <ComboBoxItem Content="Score / 1k Think" />
+                            <ComboBoxItem Content="Self-Checks / 1k" />
+                            <ComboBoxItem Content="Code-Refs / 1k" />
                         </ComboBox>
                         <TextBlock Text="Gruppierung" VerticalAlignment="Center" Margin="16,4,4,4" />
                         <ComboBox x:Name="GroupingComboBox" Width="170" SelectionChanged="ComparisonFilter_Changed" ToolTip="Backends zusammen (Modell · Quant) oder getrennt nach Vulkan/HIP/CUDA bzw. Engine/Build vergleichen.">
@@ -521,6 +527,9 @@
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
                             <DataGridTextColumn Header="Methode" Binding="{Binding QuantMethodDisplay}" IsReadOnly="True" Width="Auto" />
+                            <DataGridTextColumn Header="LoRA" Binding="{Binding LoraDisplay}" IsReadOnly="True" Width="Auto" />
+                            <DataGridTextColumn Header="Engram" Binding="{Binding EngramDisplay}" IsReadOnly="True" Width="Auto" />
+                            <DataGridTextColumn Header="Drafter / MTP" Binding="{Binding DrafterDisplay}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Backend" Binding="{Binding BackendDisplay}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Build" Binding="{Binding BuildDisplay}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Kontext" Binding="{Binding ContextDisplay}" IsReadOnly="True" Width="Auto" />
@@ -529,6 +538,8 @@
                             <DataGridTextColumn Header="Runs" Binding="{Binding RunCount}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Aktuell" Binding="{Binding CurrentDisplay}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Score" Binding="{Binding ScorePercent, StringFormat=0.##}" IsReadOnly="True" Width="Auto" />
+                            <DataGridTextColumn Header="Gen t/s" Binding="{Binding GenSpeedDisplay}" IsReadOnly="True" Width="Auto" />
+                            <DataGridTextColumn Header="Draft Acc" Binding="{Binding DraftAcceptanceDisplay}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Critical" Binding="{Binding CriticalRecall, StringFormat=P1}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Stability" Binding="{Binding Stability, StringFormat=P1}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Evidence" Binding="{Binding EvidenceFidelity, StringFormat=P1}" IsReadOnly="True" Width="Auto" />
@@ -544,6 +555,10 @@
                             <DataGridTextColumn Header="Out Tok" Binding="{Binding OutputTokens, StringFormat=0.#}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Gesamt Tok" Binding="{Binding CompletionTokens, StringFormat=0.#}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Score/1k Tok" Binding="{Binding ScorePer1KTokens, StringFormat=0.##}" IsReadOnly="True" Width="Auto" />
+                            <DataGridTextColumn Header="Think %" Binding="{Binding ReasoningShareDisplay}" IsReadOnly="True" Width="Auto" />
+                            <DataGridTextColumn Header="Score/1k Think" Binding="{Binding ScorePer1kThinkDisplay}" IsReadOnly="True" Width="Auto" />
+                            <DataGridTextColumn Header="Self-Chk/1k" Binding="{Binding SelfCheckDisplay}" IsReadOnly="True" Width="Auto" />
+                            <DataGridTextColumn Header="Code-Ref/1k" Binding="{Binding CodeRefDisplay}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Median" Binding="{Binding ScoreMedian, StringFormat=0.##}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="σ" Binding="{Binding ScoreStdDev, StringFormat=0.##}" IsReadOnly="True" Width="Auto" />
                             <DataGridTextColumn Header="Min" Binding="{Binding ScoreMin, StringFormat=0.##}" IsReadOnly="True" Width="Auto" />

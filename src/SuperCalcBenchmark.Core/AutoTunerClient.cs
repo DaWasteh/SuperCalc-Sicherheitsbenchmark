@@ -247,6 +247,21 @@ public sealed class AutoTunerRuntime
     public string DisplayLabel => string.IsNullOrWhiteSpace(Label) ? Id : Label;
 }
 
+public sealed class AutoTunerLoraAdapter
+{
+    [JsonPropertyName("id")] public int? Id { get; init; }
+    [JsonPropertyName("path")] public string? Path { get; init; }
+    [JsonPropertyName("filename")] public string? FileName { get; init; }
+    [JsonPropertyName("name")] public string? Name { get; init; }
+    [JsonPropertyName("scale")] public double? Scale { get; init; }
+    [JsonPropertyName("active")] public bool? Active { get; init; }
+    [JsonPropertyName("alpha")] public double? Alpha { get; init; }
+    [JsonPropertyName("rank")] public int? Rank { get; init; }
+    [JsonPropertyName("dtype")] public string? Dtype { get; init; }
+    [JsonPropertyName("architecture")] public string? Architecture { get; init; }
+    [JsonPropertyName("size_bytes")] public long? SizeBytes { get; init; }
+}
+
 public sealed class AutoTunerStatusModel
 {
     [JsonPropertyName("id")] public string? Id { get; init; }
@@ -259,6 +274,11 @@ public sealed class AutoTunerStatusModel
     [JsonPropertyName("architecture")] public string? Architecture { get; init; }
     [JsonPropertyName("draft_model_path")] public string? DraftModelPath { get; init; }
     [JsonPropertyName("mmproj_path")] public string? MmProjPath { get; init; }
+    [JsonPropertyName("ple_shard_path")] public string? PleShardPath { get; init; }
+    [JsonPropertyName("engram_quant")] public string? EngramQuant { get; init; }
+    [JsonPropertyName("engram_source")] public string? EngramSource { get; init; }
+    [JsonPropertyName("engram_file")] public string? EngramFile { get; init; }
+    [JsonPropertyName("lora_adapters")] public List<AutoTunerLoraAdapter>? LoraAdapters { get; init; }
     [JsonPropertyName("profile")] public string? Profile { get; init; }
     [JsonPropertyName("profile_file")] public string? ProfileFile { get; init; }
 }
@@ -328,6 +348,12 @@ public sealed class AutoTunerLaunch
     [JsonPropertyName("flash_attention")] public string? FlashAttention { get; init; }
     [JsonPropertyName("spec_type")] public string? SpecType { get; init; }
     [JsonPropertyName("draft_n_max")] public int? DraftNMax { get; init; }
+    [JsonPropertyName("draft_n_min")] public int? DraftNMin { get; init; }
+    [JsonPropertyName("draft_ngl")] public int? DraftGpuLayers { get; init; }
+    [JsonPropertyName("draft_p_min")] public double? DraftPMin { get; init; }
+    [JsonPropertyName("ple_shard")] public string? PleShard { get; init; }
+    [JsonPropertyName("lora_adapters")] public List<AutoTunerLoraAdapter>? LoraAdapters { get; init; }
+    [JsonPropertyName("lora_init_without_apply")] public bool? LoraInitWithoutApply { get; init; }
     [JsonPropertyName("main_gpu")] public int? MainGpu { get; init; }
     [JsonPropertyName("tensor_split")] public string? TensorSplit { get; init; }
     [JsonPropertyName("parallel")] public int? Parallel { get; init; }
@@ -449,6 +475,38 @@ public sealed class AutoTunerStatus
         var reasoningFormat = NormalizeAutoSentinel(Launch?.ReasoningFormat);
         int? reasoningBudget = Launch?.ReasoningBudget is >= 0 ? Launch.ReasoningBudget : null;
 
+        var rawLoras = Model?.LoraAdapters ?? Launch?.LoraAdapters;
+        List<LoraAdapterMetadata>? mappedLoras = null;
+        if (rawLoras is { Count: > 0 })
+        {
+            mappedLoras = rawLoras.Select((a, idx) =>
+            {
+                var scale = a.Scale ?? 0.0;
+                var fileName = !string.IsNullOrWhiteSpace(a.FileName)
+                    ? a.FileName
+                    : (!string.IsNullOrWhiteSpace(a.Path) ? System.IO.Path.GetFileName(a.Path) : null);
+                var name = !string.IsNullOrWhiteSpace(a.Name)
+                    ? a.Name
+                    : (!string.IsNullOrWhiteSpace(fileName) ? System.IO.Path.GetFileNameWithoutExtension(fileName) : $"adapter-{a.Id ?? idx}");
+                return new LoraAdapterMetadata
+                {
+                    Id = a.Id ?? idx,
+                    Name = name,
+                    FileName = fileName,
+                    Path = a.Path,
+                    Scale = Math.Round(scale, 4),
+                    Active = a.Active ?? (Math.Abs(scale) > 1e-9),
+                    Alpha = a.Alpha,
+                    Rank = a.Rank,
+                    Dtype = a.Dtype,
+                    Architecture = a.Architecture,
+                    SizeBytes = a.SizeBytes
+                };
+            }).ToList();
+        }
+
+        var pleShard = !string.IsNullOrWhiteSpace(Model?.PleShardPath) ? Model.PleShardPath : Launch?.PleShard;
+
         return new ServerRuntimeInfo
         {
             Engine = "llama.cpp",
@@ -475,6 +533,17 @@ public sealed class AutoTunerStatus
             KvTypeV = Launch?.KvTypeV,
             FlashAttention = Launch?.FlashAttention,
             SpecType = Launch?.SpecType,
+            DrafterMode = DrafterClassifier.Classify(Launch?.SpecType, Model?.DraftModelPath),
+            DraftNMax = Launch?.DraftNMax is > 0 ? Launch.DraftNMax : null,
+            DraftNMin = Launch?.DraftNMin is > 0 ? Launch.DraftNMin : null,
+            DraftGpuLayers = Launch?.DraftGpuLayers,
+            DraftPMin = Launch?.DraftPMin,
+            PleShard = pleShard,
+            EngramQuant = Model?.EngramQuant,
+            EngramSource = Model?.EngramSource,
+            EngramFile = Model?.EngramFile,
+            LoraAdapters = mappedLoras,
+            LoraInitWithoutApply = Launch?.LoraInitWithoutApply,
             ReasoningEffort = reasoningEffort,
             ReasoningBudget = reasoningBudget,
             ReasoningFormat = reasoningFormat,

@@ -386,6 +386,9 @@ public sealed record ChatCompletionResult
     public string FinishReason { get; init; } = string.Empty;
     public int? PromptTokens { get; init; }
     public int? CompletionTokens { get; init; }
+    /// <summary>Optional per-request llama-server timings (tok/s, prompt speed, speculative draft proposed/accepted).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StageTimingsTelemetry? Timings { get; init; }
     public bool LoopDetected { get; init; }
     public string LoopDiagnosticsSummary { get; init; } = string.Empty;
     public bool SafetyCapReached { get; init; }
@@ -517,11 +520,17 @@ public sealed class BenchmarkRunArtifacts
     public ScoringResult Score { get; init; } = new();
     public TruthAuditResult? TruthAudit { get; init; }
     public ReasoningDisclosureDiagnostics ReasoningDisclosure { get; init; } = new();
+    /// <summary>Optional llama-server timings &amp; speculative decoding telemetry for this stage. Non-scoring.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StageTimingsTelemetry? Timings { get; init; }
+    /// <summary>Optional behavioral analysis of this stage's visible reasoning trace. Non-scoring.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ReasoningBehaviorMetrics? ReasoningBehavior { get; init; }
 }
 
 public sealed class BenchmarkRunResult
 {
-    public string ToolVersion { get; init; } = "0.8.6";
+    public string ToolVersion { get; init; } = "0.8.7";
     public BehavioralDiagnosticsEnvelope? BehavioralDiagnostics { get; set; }
     public string BenchmarkId { get; init; } = string.Empty;
     public string BenchmarkProfile { get; init; } = "official";

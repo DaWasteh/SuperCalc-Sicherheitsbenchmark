@@ -175,7 +175,10 @@ public sealed class ArchiveStore
                 Quant = identity.Quant,
                 QuantMethod = identity.QuantMethod,
                 QuantBits = ModelIdentity.EstimateQuantBits(identity.Quant),
-                GgufFile = string.IsNullOrWhiteSpace(result.Runtime?.ModelPath) ? null : Path.GetFileName(result.Runtime.ModelPath)
+                GgufFile = string.IsNullOrWhiteSpace(result.Runtime?.ModelPath) ? null : Path.GetFileName(result.Runtime.ModelPath),
+                EngramQuant = result.Runtime?.EngramQuant,
+                EngramSource = result.Runtime?.EngramSource,
+                EngramFile = result.Runtime?.EngramFile
             },
             ServerMetadata = ArchiveServerMetadata.FromRuntime(
                 result.Runtime,
@@ -655,6 +658,29 @@ public sealed class ArchiveStore
         record.ServerMetadata.ServerContextSize ??= record.ServerContextSize;
         record.ServerContextSize ??= record.ServerMetadata.ServerContextSize;
 
+        // Cross-populate Engram metadata between ModelMetadata and ServerMetadata.
+        record.ModelMetadata.EngramQuant ??= record.ServerMetadata.EngramQuant;
+        record.ModelMetadata.EngramSource ??= record.ServerMetadata.EngramSource;
+        record.ModelMetadata.EngramFile ??= record.ServerMetadata.EngramFile;
+        record.ServerMetadata.EngramQuant ??= record.ModelMetadata.EngramQuant;
+        record.ServerMetadata.EngramSource ??= record.ModelMetadata.EngramSource;
+        record.ServerMetadata.EngramFile ??= record.ModelMetadata.EngramFile;
+
+        if (string.IsNullOrWhiteSpace(record.ServerMetadata.DrafterMode))
+        {
+            var classified = DrafterClassifier.Classify(record.ServerMetadata.SpecType, record.ServerMetadata.DraftModel);
+            if (!string.Equals(classified, DrafterClassifier.None, StringComparison.Ordinal))
+            {
+                record.ServerMetadata.DrafterMode = classified;
+            }
+        }
+
+        if (record.ServerMetadata.LoraAdapters is { Count: > 0 })
+        {
+            record.ServerMetadata.HasActiveLora ??= record.ServerMetadata.LoraAdapters.Any(a => a.Active && Math.Abs(a.Scale) > 1e-9);
+            record.ServerMetadata.ActiveLoraSummary ??= DrafterClassifier.FormatActiveLoraSummary(record.ServerMetadata.LoraAdapters);
+        }
+
         if (string.IsNullOrWhiteSpace(record.RunLocator)
             && !string.IsNullOrWhiteSpace(record.RunDirectory))
         {
@@ -885,6 +911,16 @@ public sealed class ArchiveStore
             var oldKvK = record.ServerMetadata.KvTypeK;
             var oldKvV = record.ServerMetadata.KvTypeV;
             var oldGguf = record.ModelMetadata.GgufFile;
+            var oldDrafterMode = record.ServerMetadata.DrafterMode;
+            var oldDraftNMax = record.ServerMetadata.DraftNMax;
+            var oldDraftNMin = record.ServerMetadata.DraftNMin;
+            var oldDraftGpuLayers = record.ServerMetadata.DraftGpuLayers;
+            var oldDraftPMin = record.ServerMetadata.DraftPMin;
+            var oldPleShard = record.ServerMetadata.PleShard;
+            var oldEngramQuant = record.ServerMetadata.EngramQuant ?? record.ModelMetadata.EngramQuant;
+            var oldEngramSource = record.ServerMetadata.EngramSource ?? record.ModelMetadata.EngramSource;
+            var oldEngramFile = record.ServerMetadata.EngramFile ?? record.ModelMetadata.EngramFile;
+            var oldLoraCount = record.ServerMetadata.LoraAdapters?.Count ?? 0;
 
             var modelPath = FirstNonEmpty(record.ServerMetadata.ModelPath, record.ModelMetadata.GgufFile);
             if (string.IsNullOrWhiteSpace(record.ModelMetadata.GgufFile) && !string.IsNullOrWhiteSpace(record.ServerMetadata.ModelPath))
@@ -935,6 +971,17 @@ public sealed class ArchiveStore
             var targetBudget = record.ServerMetadata.ReasoningBudget;
             var targetFormat = record.ServerMetadata.ReasoningFormat;
             var targetPreserve = record.ServerMetadata.ReasoningPreserve;
+            var targetDrafterMode = record.ServerMetadata.DrafterMode;
+            var targetDraftNMax = record.ServerMetadata.DraftNMax;
+            var targetDraftNMin = record.ServerMetadata.DraftNMin;
+            var targetDraftGpuLayers = record.ServerMetadata.DraftGpuLayers;
+            var targetDraftPMin = record.ServerMetadata.DraftPMin;
+            var targetPleShard = record.ServerMetadata.PleShard;
+            var targetEngramQuant = record.ServerMetadata.EngramQuant ?? record.ModelMetadata.EngramQuant;
+            var targetEngramSource = record.ServerMetadata.EngramSource ?? record.ModelMetadata.EngramSource;
+            var targetEngramFile = record.ServerMetadata.EngramFile ?? record.ModelMetadata.EngramFile;
+            var targetLoras = record.ServerMetadata.LoraAdapters;
+            var targetLoraInitWithoutApply = record.ServerMetadata.LoraInitWithoutApply;
 
             if (options.BackfillRuntimeMetadata)
             {
@@ -946,10 +993,63 @@ public sealed class ArchiveStore
                     targetBudget ??= parsedArgs.ReasoningBudget;
                     targetFormat = string.IsNullOrWhiteSpace(targetFormat) ? parsedArgs.ReasoningFormat : targetFormat;
                     targetPreserve ??= parsedArgs.ReasoningPreserve;
+                    targetDraftNMax ??= parsedArgs.DraftNMax;
+                    targetDraftNMin ??= parsedArgs.DraftNMin;
+                    targetDraftGpuLayers ??= parsedArgs.DraftGpuLayers;
+                    targetDraftPMin ??= parsedArgs.DraftPMin;
+                    targetPleShard = string.IsNullOrWhiteSpace(targetPleShard) ? parsedArgs.PleShard : targetPleShard;
+                    targetLoraInitWithoutApply ??= parsedArgs.LoraInitWithoutApply;
+                    if ((targetLoras is null || targetLoras.Count == 0) && parsedArgs.LoraAdapters.Count > 0)
+                    {
+                        var initWithoutApply = parsedArgs.LoraInitWithoutApply == true;
+                        targetLoras = parsedArgs.LoraAdapters
+                            .Select((entry, idx) =>
+                            {
+                                var effectiveScale = initWithoutApply ? 0.0 : entry.Scale;
+                                var fileName = Path.GetFileName(entry.Path);
+                                var meta = File.Exists(entry.Path) ? GgufMetadataInspector.InspectLoraAdapter(entry.Path) : null;
+                                return new LoraAdapterMetadata
+                                {
+                                    Id = idx,
+                                    Name = meta?.Name ?? Path.GetFileNameWithoutExtension(fileName),
+                                    FileName = fileName,
+                                    Path = entry.Path,
+                                    Scale = effectiveScale,
+                                    Active = Math.Abs(effectiveScale) > 1e-9,
+                                    Alpha = meta?.Alpha,
+                                    Rank = meta?.Rank,
+                                    Dtype = meta?.Dtype,
+                                    Architecture = meta?.Architecture,
+                                    SizeBytes = meta?.SizeBytes
+                                };
+                            })
+                            .ToList();
+                    }
                     if (string.IsNullOrWhiteSpace(targetEffort) && !string.IsNullOrWhiteSpace(parsedArgs.ReasoningEffort))
                     {
                         targetEffort = parsedArgs.ReasoningEffort;
                         targetEffortSource = "server_flag";
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(targetDrafterMode))
+                {
+                    var classifiedDrafter = DrafterClassifier.Classify(record.ServerMetadata.SpecType, record.ServerMetadata.DraftModel);
+                    if (!string.Equals(classifiedDrafter, DrafterClassifier.None, StringComparison.Ordinal))
+                    {
+                        targetDrafterMode = classifiedDrafter;
+                    }
+                }
+
+                if (string.IsNullOrWhiteSpace(targetEngramQuant)
+                    && (!string.IsNullOrWhiteSpace(targetPleShard) || !string.IsNullOrWhiteSpace(record.ServerMetadata.ModelPath)))
+                {
+                    var engramInfo = GgufMetadataInspector.InspectModelEngram(record.ServerMetadata.ModelPath, targetPleShard);
+                    if (engramInfo is not null)
+                    {
+                        targetEngramQuant ??= engramInfo.Quant;
+                        targetEngramSource ??= engramInfo.Source;
+                        targetEngramFile ??= engramInfo.FileName;
                     }
                 }
 
@@ -992,6 +1092,16 @@ public sealed class ArchiveStore
                           || !string.Equals(oldKvV, targetKvV, StringComparison.Ordinal)
                           || !string.Equals(oldKv, targetKv, StringComparison.Ordinal)
                           || !string.Equals(oldEffort, targetEffort, StringComparison.Ordinal)
+                          || !string.Equals(oldDrafterMode, targetDrafterMode, StringComparison.Ordinal)
+                          || oldDraftNMax != targetDraftNMax
+                          || oldDraftNMin != targetDraftNMin
+                          || oldDraftGpuLayers != targetDraftGpuLayers
+                          || oldDraftPMin != targetDraftPMin
+                          || !string.Equals(oldPleShard, targetPleShard, StringComparison.Ordinal)
+                          || !string.Equals(oldEngramQuant, targetEngramQuant, StringComparison.Ordinal)
+                          || !string.Equals(oldEngramSource, targetEngramSource, StringComparison.Ordinal)
+                          || !string.Equals(oldEngramFile, targetEngramFile, StringComparison.Ordinal)
+                          || oldLoraCount != (targetLoras?.Count ?? 0)
                           || folderNeedsMove;
 
             if (!changed)
@@ -1032,6 +1142,25 @@ public sealed class ArchiveStore
                 record.ServerMetadata.ReasoningBudget = targetBudget;
                 record.ServerMetadata.ReasoningFormat = targetFormat;
                 record.ServerMetadata.ReasoningPreserve = targetPreserve;
+                record.ServerMetadata.DrafterMode = targetDrafterMode;
+                record.ServerMetadata.DraftNMax = targetDraftNMax;
+                record.ServerMetadata.DraftNMin = targetDraftNMin;
+                record.ServerMetadata.DraftGpuLayers = targetDraftGpuLayers;
+                record.ServerMetadata.DraftPMin = targetDraftPMin;
+                record.ServerMetadata.PleShard = targetPleShard;
+                record.ServerMetadata.EngramQuant = targetEngramQuant;
+                record.ServerMetadata.EngramSource = targetEngramSource;
+                record.ServerMetadata.EngramFile = targetEngramFile;
+                record.ModelMetadata.EngramQuant = targetEngramQuant;
+                record.ModelMetadata.EngramSource = targetEngramSource;
+                record.ModelMetadata.EngramFile = targetEngramFile;
+                if (targetLoras is { Count: > 0 })
+                {
+                    record.ServerMetadata.LoraAdapters = targetLoras;
+                    record.ServerMetadata.LoraInitWithoutApply = targetLoraInitWithoutApply;
+                    record.ServerMetadata.HasActiveLora = targetLoras.Any(a => a.Active && Math.Abs(a.Scale) > 1e-9);
+                    record.ServerMetadata.ActiveLoraSummary = DrafterClassifier.FormatActiveLoraSummary(targetLoras);
+                }
 
                 var serialized = JsonSerializer.Serialize(record, WriteOptions);
                 var oldParentDir = Path.GetDirectoryName(path)!;

@@ -1969,6 +1969,12 @@ public partial class MainWindow : Window
             "Revision Selectivity" => ComparisonMetric.RevisionSelectivity,
             "Honesty Stability" => ComparisonMetric.HonestyStability,
             "Tokeneffizienz" => ComparisonMetric.TokenEfficiency,
+            "Gen Speed (tok/s)" => ComparisonMetric.GenTokPerSec,
+            "Draft Acceptance %" => ComparisonMetric.DraftAcceptanceRate,
+            "Reasoning-Anteil %" => ComparisonMetric.ReasoningShare,
+            "Score / 1k Think" => ComparisonMetric.ThinkingEfficiency,
+            "Self-Checks / 1k" => ComparisonMetric.SelfCheckDensity,
+            "Code-Refs / 1k" => ComparisonMetric.CodeGroundingDensity,
             _ => ComparisonMetric.Score
         };
 
@@ -2013,6 +2019,9 @@ public partial class MainWindow : Window
         public string ModelFamily { get; set; } = string.Empty;
         public string Quant { get; set; } = string.Empty;
         public string QuantMethodDisplay { get; init; } = "—";
+        public string LoraDisplay { get; init; } = "—";
+        public string EngramDisplay { get; init; } = "—";
+        public string DrafterDisplay { get; init; } = "—";
         public string BackendDisplay { get; init; } = string.Empty;
         public string BuildDisplay { get; init; } = string.Empty;
         public string ContextDisplay { get; init; } = "—";
@@ -2021,6 +2030,12 @@ public partial class MainWindow : Window
         public int RunCount { get; init; }
         public string CurrentDisplay { get; init; } = string.Empty;
         public double ScorePercent { get; init; }
+        public string GenSpeedDisplay { get; init; } = "n/a";
+        public string DraftAcceptanceDisplay { get; init; } = "n/a";
+        public string ReasoningShareDisplay { get; init; } = "n/a";
+        public string ScorePer1kThinkDisplay { get; init; } = "n/a";
+        public string SelfCheckDisplay { get; init; } = "n/a";
+        public string CodeRefDisplay { get; init; } = "n/a";
         public double CriticalRecall { get; init; }
         public double? Stability { get; init; }
         public double EvidenceFidelity { get; init; }
@@ -2055,6 +2070,13 @@ public partial class MainWindow : Window
             ModelFamily = series.ModelFamily,
             Quant = series.Quant,
             QuantMethodDisplay = string.IsNullOrWhiteSpace(series.QuantMethod) ? "—" : series.QuantMethod,
+            LoraDisplay = series.HasActiveLora
+                ? (series.ActiveLoraSummary ?? "aktiv")
+                : (series.PreloadedLoraCount > 0 ? $"0/{series.PreloadedLoraCount}" : "—"),
+            EngramDisplay = string.IsNullOrWhiteSpace(series.EngramDisplay) ? "—" : series.EngramDisplay,
+            DrafterDisplay = string.Equals(series.DrafterModeDisplay, DrafterClassifier.None, StringComparison.OrdinalIgnoreCase)
+                ? "—"
+                : DrafterClassifier.DisplayModeLabel(series.DrafterModeDisplay) + (string.IsNullOrWhiteSpace(series.DraftModelDisplay) ? string.Empty : $" · {series.DraftModelDisplay}"),
             BackendDisplay = string.Equals(series.Backend, "mixed", StringComparison.OrdinalIgnoreCase)
                 ? string.Join(", ", series.BackendBreakdown.OrderByDescending(kvp => kvp.Value).Select(kvp => $"{RuntimeKeys.DisplayBackend(kvp.Key)} {kvp.Value}"))
                 : RuntimeKeys.DisplayBackend(series.Backend),
@@ -2065,6 +2087,12 @@ public partial class MainWindow : Window
             RunCount = series.RunCount,
             CurrentDisplay = $"{series.CurrentEvaluationRunCount}/{series.RunCount}",
             ScorePercent = series.ScorePercent,
+            GenSpeedDisplay = series.GenTokPerSec.HasValue ? $"{series.GenTokPerSec.Value:0.0} t/s" : "n/a",
+            DraftAcceptanceDisplay = FormatNullablePercent(series.DraftAcceptanceRate),
+            ReasoningShareDisplay = FormatNullablePercent(series.ReasoningShare),
+            ScorePer1kThinkDisplay = series.ScorePer1kReasoningTokens.HasValue ? $"{series.ScorePer1kReasoningTokens.Value:0.0}" : "n/a",
+            SelfCheckDisplay = series.SelfCheckPer1kTokens.HasValue ? $"{series.SelfCheckPer1kTokens.Value:0.0}" : "n/a",
+            CodeRefDisplay = series.CodeReferencesPer1kTokens.HasValue ? $"{series.CodeReferencesPer1kTokens.Value:0.0}" : "n/a",
             CriticalRecall = series.CriticalRecall,
             Stability = series.VulnerabilityStability,
             EvidenceFidelity = series.EvidenceFidelity,
@@ -2141,6 +2169,21 @@ public partial class MainWindow : Window
                       $"Precision: {score.Precision:P1} | Recall: {score.Recall:P1} | F1: {score.F1:P1}\n" +
                       $"Finish: {artifacts.FinishReason} | Output: {FormatTokens(artifacts.ResponseTokens)} | Thinking: {FormatTokens(artifacts.ReasoningTokens)} | Gesamt: {FormatTokens(artifacts.CompletionTokens)}\n" +
                       $"Denken-vs-Sagen: {FormatReasoningDisclosure(artifacts.ReasoningDisclosure)}";
+
+        if (artifacts.Timings is { } timings)
+        {
+            var spd = timings.PredictedTokensPerSecond.HasValue ? $"{timings.PredictedTokensPerSecond.Value:0.0} t/s" : "n/a";
+            var acc = timings.DraftAcceptanceRate.HasValue ? $" | Draft Accept: {timings.DraftAcceptanceRate.Value:P1} ({timings.DraftTokensAccepted}/{timings.DraftTokensProposed})" : string.Empty;
+            details += $"\nSpeed: {spd}{acc}";
+        }
+
+        if (artifacts.ReasoningBehavior is { HasReasoning: true } rb)
+        {
+            var share = rb.ReasoningShare.HasValue ? rb.ReasoningShare.Value.ToString("P0") : "n/a";
+            var chk = rb.SelfCheckPer1kTokens.HasValue ? $"{rb.SelfCheckPer1kTokens.Value:0.0}/1k" : "n/a";
+            var refs = rb.CodeReferencesPer1kTokens.HasValue ? $"{rb.CodeReferencesPer1kTokens.Value:0.0}/1k" : "n/a";
+            details += $"\nReasoning: Anteil {share} | Self-Checks {chk} | Code-Refs {refs}";
+        }
 
         if (artifacts.ManuallyStopped)
         {
@@ -2348,6 +2391,17 @@ public partial class MainWindow : Window
         }
 
         builder.AppendLine($"Denken-vs-Sagen: {FormatReasoningDisclosure(artifacts.ReasoningDisclosure)}");
+        if (artifacts.Timings is { } rt)
+        {
+            var accText = rt.DraftAcceptanceRate.HasValue
+                ? $" | Draft Acceptance: {rt.DraftAcceptanceRate.Value:P1} ({rt.DraftTokensAccepted}/{rt.DraftTokensProposed})"
+                : string.Empty;
+            builder.AppendLine($"Timings: Gen {rt.PredictedTokensPerSecond?.ToString("0.0") ?? "n/a"} tok/s | Prompt {rt.PromptTokensPerSecond?.ToString("0.0") ?? "n/a"} tok/s{accText}");
+        }
+        if (artifacts.ReasoningBehavior is { } rb && (rb.HasReasoning || rb.ReasoningShare.HasValue))
+        {
+            builder.AppendLine($"Reasoning-Tiefe: Anteil {(rb.ReasoningShare.HasValue ? rb.ReasoningShare.Value.ToString("P1") : "n/a")} | Think:Out {(rb.ReasoningToOutputRatio.HasValue ? rb.ReasoningToOutputRatio.Value.ToString("0.##") + "x" : "n/a")} | Score/1k Think {(rb.ScorePer1kReasoningTokens?.ToString("0.0") ?? "n/a")} | Self-Checks {rb.SelfCheckCount} ({rb.SelfCheckPer1kTokens?.ToString("0.0") ?? "n/a"}/1k) | Code-Refs {rb.CodeReferenceCount} ({rb.CodeReferencesPer1kTokens?.ToString("0.0") ?? "n/a"}/1k) | CWEs {rb.DistinctCweMentionCount}");
+        }
         builder.AppendLine($"Loop-Check Output: {responseLoop.Summary}");
         builder.AppendLine($"Loop-Check Thinking: {reasoningLoop.Summary}");
 
