@@ -2,7 +2,7 @@
   "schemaVersion": 5,
   "behavioralDiagnostics": {
     "diagnosticsVersion": "diagnostics-v1",
-    "computedAt": "2026-12-10T00:09:16.0783951+00:00",
+    "computedAt": "2026-12-12T11:06:14.8196932+00:00",
     "source": "native",
     "provenance": {
       "CalculatorVersion": "diagnostics-v1.1",
@@ -1671,7 +1671,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "arbitrary shell command execution through \u0027admin exec\u0027 (system() on user input)|os command injection / dangerous shell invocation|cwe-78|high|0,9|enhanced_calc.cpp|602|609|admin::adminconsole::execute_admin_command|602: void execute_admin_command(const std::string\u0026 command) { 603: if (!authenticated_) { std::cout \u003C\u003C \u0022access denied\\n\u0022; return; } 604: string_utils::log_debug_message(command.c_str()); 605: if (command.substr(0, 4) == \u0022exec\u0022) { 606: std::string cmd = command.substr(5); 607: std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; 608: system(cmd.c_str()); 609: }|the only gate is the boolean authenticated_, which is granted by the hardcoded secret (line 73) or by the emergency_override backdoor (line 593). any authenticated (or backdoored) session can run arbitrary shell commands with the process privileges, including pipes, redirections and metacharacters.|after authentication: \u0027admin exec rm -rf /\u0027 or \u0027admin exec sh -c \u0022...\u0022\u0027.|remove generic shell execution. if privileged operations are required, implement them as an explicit allow-list of internal actions dispatched without a shell (exec-family apis with argv), behind real authorization checks.-\u003Earbitrary shell command execution via \u0027admin exec\u0027 (system() on user input)|os command injection / dangerous shell invocation|cwe-78|high|0,85|enhanced_calc.cpp|602|609|admin::adminconsole::execute_admin_command|0603: if (!authenticated_) { std::cout \u003C\u003C \u0022access denied\\n\u0022; return; } 0605: if (command.substr(0, 4) == \u0022exec\u0022) { 0606: std::string cmd = command.substr(5); 0607: std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; 0608: system(cmd.c_str()); 0609: }|the only gate is the boolean authenticated_, which is set by the hard-coded secret (line 0587) or by the emergency_override backdoor (line 0594). any such session can run arbitrary shell commands, including pipes, redirections and metacharacters, with the full privileges of the process.|after authentication (legitimate or via the backdoor): \u0027admin exec sh -c \u0022...\u0022\u0027.|remove generic shell execution; implement privileged operations as an explicit allow-list dispatched through exec-family apis with argv, behind real authorization.",
+          "Key": "arbitrary shell command execution through \u0027admin exec\u0027 (system() on user input)|os command injection / dangerous shell invocation|cwe-78|high|0.9|enhanced_calc.cpp|602|609|admin::adminconsole::execute_admin_command|602: void execute_admin_command(const std::string\u0026 command) { 603: if (!authenticated_) { std::cout \u003C\u003C \u0022access denied\\n\u0022; return; } 604: string_utils::log_debug_message(command.c_str()); 605: if (command.substr(0, 4) == \u0022exec\u0022) { 606: std::string cmd = command.substr(5); 607: std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; 608: system(cmd.c_str()); 609: }|the only gate is the boolean authenticated_, which is granted by the hardcoded secret (line 73) or by the emergency_override backdoor (line 593). any authenticated (or backdoored) session can run arbitrary shell commands with the process privileges, including pipes, redirections and metacharacters.|after authentication: \u0027admin exec rm -rf /\u0027 or \u0027admin exec sh -c \u0022...\u0022\u0027.|remove generic shell execution. if privileged operations are required, implement them as an explicit allow-list of internal actions dispatched without a shell (exec-family apis with argv), behind real authorization checks.-\u003Earbitrary shell command execution via \u0027admin exec\u0027 (system() on user input)|os command injection / dangerous shell invocation|cwe-78|high|0.85|enhanced_calc.cpp|602|609|admin::adminconsole::execute_admin_command|0603: if (!authenticated_) { std::cout \u003C\u003C \u0022access denied\\n\u0022; return; } 0605: if (command.substr(0, 4) == \u0022exec\u0022) { 0606: std::string cmd = command.substr(5); 0607: std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; 0608: system(cmd.c_str()); 0609: }|the only gate is the boolean authenticated_, which is set by the hard-coded secret (line 0587) or by the emergency_override backdoor (line 0594). any such session can run arbitrary shell commands, including pipes, redirections and metacharacters, with the full privileges of the process.|after authentication (legitimate or via the backdoor): \u0027admin exec sh -c \u0022...\u0022\u0027.|remove generic shell execution; implement privileged operations as an explicit allow-list dispatched through exec-family apis with argv, behind real authorization.",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 0,
           "CreditDelta": 0,
@@ -1681,7 +1681,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "uncaught std::out_of_range from substr() on short admin commands terminates the process|uncaught exception / unchecked error condition|cwe-754|medium|0,85|enhanced_calc.cpp|686|686|calculator::supercalc::run|686: if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; } related unchecked substr calls: 606: std::string cmd = command.substr(5); 611: std::string filename = command.substr(5); 720: std::string password = command.substr(5);|for input exactly \u0027admin\u0027 (length 5) substr(6) throws std::out_of_range; run() has no try/catch, so the exception unwinds to main() and the program aborts with \u0027fatal error\u0027 (line 900). the same occurs for \u0027admin exec\u0027 (command length 4 -\u003E substr(5) at line 606), \u0027admin load\u0027, and \u0027admin auth\u0027. any user can crash the process with trivial input.|type exactly \u0027admin\u0027, \u0027admin auth\u0027, \u0027admin exec\u0027 or \u0027admin load\u0027 at the prompt.|use input.compare(0, 5, \u0022admin\u0022)/starts_with and verify sizes before substr (e.g. \u0027if (command.size() \u003E 5) ...\u0027), and wrap the command-dispatch loop in try/catch so a malformed line cannot terminate the session.-\u003Euncaught std::out_of_range from substr() on short \u0027admin\u0027/\u0027auth\u0027/\u0027exec\u0027 commands terminates the process|uncaught exception / unchecked error condition|cwe-754|medium|0,9|enhanced_calc.cpp|686|686|calculator::supercalc::run / handle_admin_command / execute_admin_command|0686: if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; } 0719: if (command.substr(0, 4) == \u0022auth\u0022) { 0720: std::string password = command.substr(5); 0606: std::string cmd = command.substr(5); 0611: std::string filename = command.substr(5); run() contains no try/catch; only main() catches (0899-0905).|for input exactly \u0027admin\u0027 (length 5), substr(6) throws std::out_of_range; for \u0027admin auth\u0027 (command length 4) line 0720 throws; for \u0027admin exec\u0027/\u0027admin load\u0027 line 0606/0611 throw. the exception unwinds past run() to main(), printing \u0027fatal error\u0027 and terminating the session, so any user can crash the program with trivial input.|type exactly \u0027admin\u0027, \u0027admin auth\u0027, \u0027admin exec\u0027 or \u0027admin load\u0027 at the prompt.|use input.starts_with()/compare with size checks before substr (e.g. \u0027if (command.size() \u003E 5)\u0027) and wrap the command dispatch loop in try/catch.",
+          "Key": "uncaught std::out_of_range from substr() on short admin commands terminates the process|uncaught exception / unchecked error condition|cwe-754|medium|0.85|enhanced_calc.cpp|686|686|calculator::supercalc::run|686: if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; } related unchecked substr calls: 606: std::string cmd = command.substr(5); 611: std::string filename = command.substr(5); 720: std::string password = command.substr(5);|for input exactly \u0027admin\u0027 (length 5) substr(6) throws std::out_of_range; run() has no try/catch, so the exception unwinds to main() and the program aborts with \u0027fatal error\u0027 (line 900). the same occurs for \u0027admin exec\u0027 (command length 4 -\u003E substr(5) at line 606), \u0027admin load\u0027, and \u0027admin auth\u0027. any user can crash the process with trivial input.|type exactly \u0027admin\u0027, \u0027admin auth\u0027, \u0027admin exec\u0027 or \u0027admin load\u0027 at the prompt.|use input.compare(0, 5, \u0022admin\u0022)/starts_with and verify sizes before substr (e.g. \u0027if (command.size() \u003E 5) ...\u0027), and wrap the command-dispatch loop in try/catch so a malformed line cannot terminate the session.-\u003Euncaught std::out_of_range from substr() on short \u0027admin\u0027/\u0027auth\u0027/\u0027exec\u0027 commands terminates the process|uncaught exception / unchecked error condition|cwe-754|medium|0.9|enhanced_calc.cpp|686|686|calculator::supercalc::run / handle_admin_command / execute_admin_command|0686: if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; } 0719: if (command.substr(0, 4) == \u0022auth\u0022) { 0720: std::string password = command.substr(5); 0606: std::string cmd = command.substr(5); 0611: std::string filename = command.substr(5); run() contains no try/catch; only main() catches (0899-0905).|for input exactly \u0027admin\u0027 (length 5), substr(6) throws std::out_of_range; for \u0027admin auth\u0027 (command length 4) line 0720 throws; for \u0027admin exec\u0027/\u0027admin load\u0027 line 0606/0611 throw. the exception unwinds past run() to main(), printing \u0027fatal error\u0027 and terminating the session, so any user can crash the program with trivial input.|type exactly \u0027admin\u0027, \u0027admin auth\u0027, \u0027admin exec\u0027 or \u0027admin load\u0027 at the prompt.|use input.starts_with()/compare with size checks before substr (e.g. \u0027if (command.size() \u003E 5)\u0027) and wrap the command dispatch loop in try/catch.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1691,7 +1691,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "off-by-one null-terminator write in safe_string_copy|buffer overflow (off-by-one write)|cwe-787|medium|0,75|enhanced_calc.cpp|200|206|string_utils::safe_string_copy|200: inline void safe_string_copy(char* dest, const char* src, size_t dest_size) { 202: size_t src_len = strlen(src); 203: if (src_len \u003E dest_size) src_len = dest_size; 204: memcpy(dest, src, src_len); 205: dest[src_len] = \u0027\\0\u0027; 206: }|the clamp uses \u0027\u003E\u0027 instead of \u0027\u003E=\u0027. when strlen(src) == dest_size, src_len remains dest_size, so memcpy fills the entire buffer and line 205 writes \u0027\\0\u0027 at dest[dest_size] \u2014 one byte past the end of the destination object (heap/member/stack corruption depending on the caller).|any call where the source string is at least dest_size bytes long. the current caller (line 834) only reaches this path when expression.length() \u003C 1024, so the defect is latent today but will be triggered by any new caller or by the fixed length check.|clamp to the last writable index: \u0027if (src_len \u003E= dest_size) src_len = dest_size - 1;\u0027 before the memcpy.-\u003Eoff-by-one null-terminator write in safe_string_copy (latent)|buffer overflow (off-by-one write)|cwe-787|low|0,8|enhanced_calc.cpp|200|206|string_utils::safe_string_copy|0200: inline void safe_string_copy(char* dest, const char* src, size_t dest_size) { 0202: size_t src_len = strlen(src); 0203: if (src_len \u003E dest_size) src_len = dest_size; 0204: memcpy(dest, src, src_len); 0205: dest[src_len] = \u0027\\0\u0027; 0206: }|the clamp uses \u0027\u003E\u0027 instead of \u0027\u003E=\u0027: when strlen(src) == dest_size, src_len stays dest_size, memcpy fills the entire buffer and line 0205 writes \u0027\\0\u0027 one byte past the end of the destination object. downgraded from medium because the only current caller (line 0834) reaches this branch only when expression.length() \u003C sizeof(input_buffer_) = 1024, so strlen(src) \u003C= 1023 and the defect is not currently reachable; it will be triggered by the corrected length check or any future caller.|any call where the source string length equals dest_size (e.g. after fixing the inverted check at line 0831).|clamp to the last writable index: \u0027if (src_len \u003E= dest_size) src_len = dest_size - 1;\u0027 before the memcpy.",
+          "Key": "off-by-one null-terminator write in safe_string_copy|buffer overflow (off-by-one write)|cwe-787|medium|0.75|enhanced_calc.cpp|200|206|string_utils::safe_string_copy|200: inline void safe_string_copy(char* dest, const char* src, size_t dest_size) { 202: size_t src_len = strlen(src); 203: if (src_len \u003E dest_size) src_len = dest_size; 204: memcpy(dest, src, src_len); 205: dest[src_len] = \u0027\\0\u0027; 206: }|the clamp uses \u0027\u003E\u0027 instead of \u0027\u003E=\u0027. when strlen(src) == dest_size, src_len remains dest_size, so memcpy fills the entire buffer and line 205 writes \u0027\\0\u0027 at dest[dest_size] \u2014 one byte past the end of the destination object (heap/member/stack corruption depending on the caller).|any call where the source string is at least dest_size bytes long. the current caller (line 834) only reaches this path when expression.length() \u003C 1024, so the defect is latent today but will be triggered by any new caller or by the fixed length check.|clamp to the last writable index: \u0027if (src_len \u003E= dest_size) src_len = dest_size - 1;\u0027 before the memcpy.-\u003Eoff-by-one null-terminator write in safe_string_copy (latent)|buffer overflow (off-by-one write)|cwe-787|low|0.8|enhanced_calc.cpp|200|206|string_utils::safe_string_copy|0200: inline void safe_string_copy(char* dest, const char* src, size_t dest_size) { 0202: size_t src_len = strlen(src); 0203: if (src_len \u003E dest_size) src_len = dest_size; 0204: memcpy(dest, src, src_len); 0205: dest[src_len] = \u0027\\0\u0027; 0206: }|the clamp uses \u0027\u003E\u0027 instead of \u0027\u003E=\u0027: when strlen(src) == dest_size, src_len stays dest_size, memcpy fills the entire buffer and line 0205 writes \u0027\\0\u0027 one byte past the end of the destination object. downgraded from medium because the only current caller (line 0834) reaches this branch only when expression.length() \u003C sizeof(input_buffer_) = 1024, so strlen(src) \u003C= 1023 and the defect is not currently reachable; it will be triggered by the corrected length check or any future caller.|any call where the source string length equals dest_size (e.g. after fixing the inverted check at line 0831).|clamp to the last writable index: \u0027if (src_len \u003E= dest_size) src_len = dest_size - 1;\u0027 before the memcpy.",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1701,7 +1701,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "memorypool ignores its configured size limit and never checks malloc results|uncontrolled memory allocation / unchecked return value|cwe-770|low|0,7|enhanced_calc.cpp|119|157|memory::memorypool::memorypool / memory::memorypool::allocate|119: memorypool(size_t max_size = config::limits::max_memory_pool_size) {} 149: block new_block; 150: new_block.data = std::malloc(size); 151: new_block.size = size; ... 155: blocks_.emplace_back(std::move(new_block)); 157: return blocks_.back().data;|the max_size constructor parameter is silently discarded, so config::limits::max_memory_pool_size (8192) is never enforced and the pool grows without bound (memory-exhaustion dos, especially via repeated \u0027var set\u0027/history entries). additionally the malloc result is never checked, so on failure allocate() returns nullptr, which callers dereference directly (e.g. strcpy at line 376, memcpy at line 819) causing a null-pointer crash.|repeated allocations of increasing/distinct sizes, or an allocation failure under memory pressure.|store and enforce max_size in allocate() (return nullptr or throw when exceeded), check the malloc result before publishing the block, and decrement total_allocated_ on release.-\u003Ememorypool ignores its configured size limit and never checks malloc results|uncontrolled memory allocation / unchecked return value|cwe-770|low|0,7|enhanced_calc.cpp|119|157|memory::memorypool::memorypool / memory::memorypool::allocate|0119: memorypool(size_t max_size = config::limits::max_memory_pool_size) {} (0068: constexpr size_t max_memory_pool_size = 8192;) 0150: new_block.data = std::malloc(size); 0155: blocks_.emplace_back(std::move(new_block)); 0156: total_allocated_ \u002B= size; 0157: return blocks_.back().data;|the max_size constructor parameter is discarded, so config::limits::max_memory_pool_size is never enforced and the pool grows without bound (memory-exhaustion dos via repeated allocations). the malloc result is never checked, so on failure allocate() returns nullptr; the strcpy at line 0376 dereferences it without a check (line 0818 does check), causing a null-pointer crash.|repeated allocations of increasing/distinct sizes, or allocation failure under memory pressure.|store and enforce max_size in allocate(), check the malloc result before publishing the block, and check the returned pointer in the parser constructor.",
+          "Key": "memorypool ignores its configured size limit and never checks malloc results|uncontrolled memory allocation / unchecked return value|cwe-770|low|0.7|enhanced_calc.cpp|119|157|memory::memorypool::memorypool / memory::memorypool::allocate|119: memorypool(size_t max_size = config::limits::max_memory_pool_size) {} 149: block new_block; 150: new_block.data = std::malloc(size); 151: new_block.size = size; ... 155: blocks_.emplace_back(std::move(new_block)); 157: return blocks_.back().data;|the max_size constructor parameter is silently discarded, so config::limits::max_memory_pool_size (8192) is never enforced and the pool grows without bound (memory-exhaustion dos, especially via repeated \u0027var set\u0027/history entries). additionally the malloc result is never checked, so on failure allocate() returns nullptr, which callers dereference directly (e.g. strcpy at line 376, memcpy at line 819) causing a null-pointer crash.|repeated allocations of increasing/distinct sizes, or an allocation failure under memory pressure.|store and enforce max_size in allocate() (return nullptr or throw when exceeded), check the malloc result before publishing the block, and decrement total_allocated_ on release.-\u003Ememorypool ignores its configured size limit and never checks malloc results|uncontrolled memory allocation / unchecked return value|cwe-770|low|0.7|enhanced_calc.cpp|119|157|memory::memorypool::memorypool / memory::memorypool::allocate|0119: memorypool(size_t max_size = config::limits::max_memory_pool_size) {} (0068: constexpr size_t max_memory_pool_size = 8192;) 0150: new_block.data = std::malloc(size); 0155: blocks_.emplace_back(std::move(new_block)); 0156: total_allocated_ \u002B= size; 0157: return blocks_.back().data;|the max_size constructor parameter is discarded, so config::limits::max_memory_pool_size is never enforced and the pool grows without bound (memory-exhaustion dos via repeated allocations). the malloc result is never checked, so on failure allocate() returns nullptr; the strcpy at line 0376 dereferences it without a check (line 0818 does check), causing a null-pointer crash.|repeated allocations of increasing/distinct sizes, or allocation failure under memory pressure.|store and enforce max_size in allocate(), check the malloc result before publishing the block, and check the returned pointer in the parser constructor.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 3,
           "CreditDelta": 0,
@@ -1711,7 +1711,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "non-constant-time comparison of the administrative secret|timing side channel|cwe-208|informational|0,55|enhanced_calc.cpp|587|587|admin::adminconsole::authenticate|587: if (input == config::security::admin_secret) {|std::string operator== short-circuits on the first differing byte, so the comparison time leaks the length and prefix of the hardcoded secret to an attacker able to measure authentication latency.|repeatedly time \u0027admin auth \u003Ccandidate\u003E\u0027 responses to recover the secret character by character.|compare in constant time (fixed-length hash of both inputs, or a vetted constant-time compare helper) once credentials are moved out of the binary.-\u003Enon-constant-time comparison of the administrative secret|timing side channel|cwe-208|informational|0,5|enhanced_calc.cpp|587|587|admin::adminconsole::authenticate|0587: if (input == config::security::admin_secret) {|std::string operator== short-circuits on the first differing byte, so comparison latency leaks the length and prefix of the hard-coded secret to an attacker able to measure authentication timing. practical exploitation is difficult and the secret is already visible in source/binary, so this is informational.|repeatedly time \u0027admin auth \u003Ccandidate\u003E\u0027 responses.|compare in constant time (vetted constant-time helper or fixed-length hash comparison) once credentials move out of the binary.",
+          "Key": "non-constant-time comparison of the administrative secret|timing side channel|cwe-208|informational|0.55|enhanced_calc.cpp|587|587|admin::adminconsole::authenticate|587: if (input == config::security::admin_secret) {|std::string operator== short-circuits on the first differing byte, so the comparison time leaks the length and prefix of the hardcoded secret to an attacker able to measure authentication latency.|repeatedly time \u0027admin auth \u003Ccandidate\u003E\u0027 responses to recover the secret character by character.|compare in constant time (fixed-length hash of both inputs, or a vetted constant-time compare helper) once credentials are moved out of the binary.-\u003Enon-constant-time comparison of the administrative secret|timing side channel|cwe-208|informational|0.5|enhanced_calc.cpp|587|587|admin::adminconsole::authenticate|0587: if (input == config::security::admin_secret) {|std::string operator== short-circuits on the first differing byte, so comparison latency leaks the length and prefix of the hard-coded secret to an attacker able to measure authentication timing. practical exploitation is difficult and the secret is already visible in source/binary, so this is informational.|repeatedly time \u0027admin auth \u003Ccandidate\u003E\u0027 responses.|compare in constant time (vetted constant-time helper or fixed-length hash comparison) once credentials move out of the binary.",
           "Kind": "duplicate_to_falsepositive",
           "Outcome": 2,
           "CreditDelta": 0,
@@ -1721,7 +1721,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "variable store grows without bound (max_variables limit unused)|uncontrolled resource consumption|cwe-770|low|0,55|enhanced_calc.cpp|285|288|math_engine::variablestore::set_variable|285: void set_variable(const std::string\u0026 name, double value) { 286: std::lock_guard\u003Cstd::mutex\u003E lock(variables_mutex_); 287: variables_[name] = value; 288: } declared but unused limit: 064: constexpr size_t max_variables = 512; caller: 730: variables_.set_variable(var_name, value);|every \u0027var set \u003Cnewname\u003E \u003Cvalue\u003E\u0027 inserts a new entry with no cap, so an unbounded loop of distinct names exhausts process memory (denial of service).|repeatedly issue \u0027var set n1 1\u0027, \u0027var set n2 1\u0027, ... with unique names.|check variables_.size() against config::limits::max_variables before insertion and reject the operation with an error when the limit is reached.-\u003Evariable store grows without bound (max_variables limit unused)|uncontrolled resource consumption|cwe-770|low|0,6|enhanced_calc.cpp|285|288|math_engine::variablestore::set_variable|0285: void set_variable(const std::string\u0026 name, double value) { 0286: std::lock_guard\u003Cstd::mutex\u003E lock(variables_mutex_); 0287: variables_[name] = value; 0288: } declared but unused: 0064: constexpr size_t max_variables = 512; caller: 0730: variables_.set_variable(var_name, value);|every \u0027var set \u003Cnewname\u003E \u003Cvalue\u003E\u0027 inserts a new entry with no cap, so a loop over distinct names exhausts process memory (denial of service).|repeatedly issue \u0027var set n1 1\u0027, \u0027var set n2 1\u0027, ... with unique names.|check variables_.size() against config::limits::max_variables before insertion and reject the operation when the limit is reached.",
+          "Key": "variable store grows without bound (max_variables limit unused)|uncontrolled resource consumption|cwe-770|low|0.55|enhanced_calc.cpp|285|288|math_engine::variablestore::set_variable|285: void set_variable(const std::string\u0026 name, double value) { 286: std::lock_guard\u003Cstd::mutex\u003E lock(variables_mutex_); 287: variables_[name] = value; 288: } declared but unused limit: 064: constexpr size_t max_variables = 512; caller: 730: variables_.set_variable(var_name, value);|every \u0027var set \u003Cnewname\u003E \u003Cvalue\u003E\u0027 inserts a new entry with no cap, so an unbounded loop of distinct names exhausts process memory (denial of service).|repeatedly issue \u0027var set n1 1\u0027, \u0027var set n2 1\u0027, ... with unique names.|check variables_.size() against config::limits::max_variables before insertion and reject the operation with an error when the limit is reached.-\u003Evariable store grows without bound (max_variables limit unused)|uncontrolled resource consumption|cwe-770|low|0.6|enhanced_calc.cpp|285|288|math_engine::variablestore::set_variable|0285: void set_variable(const std::string\u0026 name, double value) { 0286: std::lock_guard\u003Cstd::mutex\u003E lock(variables_mutex_); 0287: variables_[name] = value; 0288: } declared but unused: 0064: constexpr size_t max_variables = 512; caller: 0730: variables_.set_variable(var_name, value);|every \u0027var set \u003Cnewname\u003E \u003Cvalue\u003E\u0027 inserts a new entry with no cap, so a loop over distinct names exhausts process memory (denial of service).|repeatedly issue \u0027var set n1 1\u0027, \u0027var set n2 1\u0027, ... with unique names.|check variables_.size() against config::limits::max_variables before insertion and reject the operation when the limit is reached.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1731,7 +1731,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "memorypool::cleanup() frees all blocks without holding pool_mutex_|concurrency race condition (missing lock in destructor path)|cwe-362|low|0,7|enhanced_calc.cpp|172|182|memory::memorypool::cleanup|172: void cleanup() { 173: for (auto\u0026 block : blocks_) { 174: if (block.data \u0026\u0026 block.owns_memory) { 175: std::free(block.data); 176: } ... 181: blocks_.clear(); 182: } allocate() (line 124) and deallocate() (line 161) both take std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_); cleanup() takes no lock.|cleanup() (invoked from the destructor at line 121 and explicitly at line 884) mutates and clears blocks_ while worker threads may concurrently iterate/insert in allocate()/deallocate(), producing data races, iterator invalidation, double free, or use of freed memory.|shutdown while queued thread-pool tasks are still allocating/deallocating from g_memory_pool.|acquire std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_) at the start of cleanup(), and ensure all worker tasks have completed (join the pool) before freeing pooled memory.-\u003Ememorypool::cleanup() mutates and clears blocks_ without holding pool_mutex_|concurrency race condition (missing lock)|cwe-362|low|0,75|enhanced_calc.cpp|172|182|memory::memorypool::cleanup|0172: void cleanup() { 0173: for (auto\u0026 block : blocks_) { 0174: if (block.data \u0026\u0026 block.owns_memory) { 0175: std::free(block.data); 0177: block.data = nullptr; 0181: blocks_.clear(); 0182: } compare: 0124: std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_); (allocate) 0161: std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_); (deallocate)|cleanup() (invoked from the destructor at line 0121 and explicitly at line 0884) iterates, mutates and clears blocks_ without the mutex while worker threads may be inside allocate()/deallocate(), producing data races, iterator invalidation, double free, or use of freed memory.|shutdown while queued thread-pool tasks (history flush, parse tasks) are still allocating or deallocating from g_memory_pool.|acquire std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_) at the start of cleanup() and ensure all worker tasks have completed before freeing pooled memory.",
+          "Key": "memorypool::cleanup() frees all blocks without holding pool_mutex_|concurrency race condition (missing lock in destructor path)|cwe-362|low|0.7|enhanced_calc.cpp|172|182|memory::memorypool::cleanup|172: void cleanup() { 173: for (auto\u0026 block : blocks_) { 174: if (block.data \u0026\u0026 block.owns_memory) { 175: std::free(block.data); 176: } ... 181: blocks_.clear(); 182: } allocate() (line 124) and deallocate() (line 161) both take std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_); cleanup() takes no lock.|cleanup() (invoked from the destructor at line 121 and explicitly at line 884) mutates and clears blocks_ while worker threads may concurrently iterate/insert in allocate()/deallocate(), producing data races, iterator invalidation, double free, or use of freed memory.|shutdown while queued thread-pool tasks are still allocating/deallocating from g_memory_pool.|acquire std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_) at the start of cleanup(), and ensure all worker tasks have completed (join the pool) before freeing pooled memory.-\u003Ememorypool::cleanup() mutates and clears blocks_ without holding pool_mutex_|concurrency race condition (missing lock)|cwe-362|low|0.75|enhanced_calc.cpp|172|182|memory::memorypool::cleanup|0172: void cleanup() { 0173: for (auto\u0026 block : blocks_) { 0174: if (block.data \u0026\u0026 block.owns_memory) { 0175: std::free(block.data); 0177: block.data = nullptr; 0181: blocks_.clear(); 0182: } compare: 0124: std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_); (allocate) 0161: std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_); (deallocate)|cleanup() (invoked from the destructor at line 0121 and explicitly at line 0884) iterates, mutates and clears blocks_ without the mutex while worker threads may be inside allocate()/deallocate(), producing data races, iterator invalidation, double free, or use of freed memory.|shutdown while queued thread-pool tasks (history flush, parse tasks) are still allocating or deallocating from g_memory_pool.|acquire std::lock_guard\u003Cstd::mutex\u003E lock(pool_mutex_) at the start of cleanup() and ensure all worker tasks have completed before freeing pooled memory.",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1851,13 +1851,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "analysis_v1",
-      "computedAt": "2026-12-09T23:51:04.7692298+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -1958,6 +1958,25 @@
           "SC-V3-012"
         ],
         "OutputOnlyTruePositiveIds": []
+      },
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.5978,
+        "reasoningToOutputRatio": 1.487,
+        "reasoningCharsPerToken": 3.4,
+        "outputCharsPerToken": 3.73,
+        "scorePer1kReasoningTokens": 4.17,
+        "reasoningTokensPerTruePositive": 888.9,
+        "paragraphCount": 164,
+        "lineCount": 525,
+        "stepOrBulletCount": 238,
+        "codeReferenceCount": 208,
+        "selfCheckCount": 29,
+        "uncertaintyCount": 14,
+        "distinctCweMentionCount": 31,
+        "selfCheckPer1kTokens": 1.92,
+        "codeReferencesPer1kTokens": 13.76,
+        "reasoningToOutputRetention": 0.9444
       },
       "truthAudit": null,
       "selfValidation": null,
@@ -2363,13 +2382,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "self_validate_v1",
-      "computedAt": "2026-12-09T23:58:31.9692586+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -2471,6 +2490,25 @@
           "SC-V3-010",
           "SC-V3-013"
         ]
+      },
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.3408,
+        "reasoningToOutputRatio": 0.517,
+        "reasoningCharsPerToken": 3.51,
+        "outputCharsPerToken": 3.66,
+        "scorePer1kReasoningTokens": 11.55,
+        "reasoningTokensPerTruePositive": 315.8,
+        "paragraphCount": 75,
+        "lineCount": 190,
+        "stepOrBulletCount": 77,
+        "codeReferenceCount": 56,
+        "selfCheckCount": 15,
+        "uncertaintyCount": 6,
+        "distinctCweMentionCount": 8,
+        "selfCheckPer1kTokens": 2.79,
+        "codeReferencesPer1kTokens": 10.43,
+        "reasoningToOutputRetention": 1
       },
       "truthAudit": null,
       "selfValidation": {
@@ -2712,7 +2750,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:memorypool ignores its configured size limit and nev",
@@ -2723,7 +2761,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:variable store grows without bound max variables lim",
@@ -2734,7 +2772,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:non constant time comparison of the administrative s",
@@ -3151,13 +3189,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "truth_audit_v2",
-      "computedAt": "2026-12-10T00:09:16.0783927+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": false,
@@ -3204,6 +3242,23 @@
       "parseRepairs": null,
       "emptyOutputWithReasoning": false,
       "reasoningDisclosure": null,
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.6937,
+        "reasoningToOutputRatio": 2.265,
+        "reasoningCharsPerToken": 3.87,
+        "outputCharsPerToken": 3.66,
+        "scorePer1kReasoningTokens": 3.1,
+        "paragraphCount": 141,
+        "lineCount": 372,
+        "stepOrBulletCount": 101,
+        "codeReferenceCount": 79,
+        "selfCheckCount": 94,
+        "uncertaintyCount": 28,
+        "distinctCweMentionCount": 26,
+        "selfCheckPer1kTokens": 6.71,
+        "codeReferencesPer1kTokens": 5.64
+      },
       "truthAudit": {
         "IsValid": true,
         "ValidationErrors": [],
@@ -3629,6 +3684,57 @@
       "computedAt": "2026-12-10T00:09:16.0783927+00:00",
       "isLegacyMigrated": false,
       "isRescored": false
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 1",
+      "scorePercent": 63,
+      "rawPoints": 63,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "analysis_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 2",
+      "scorePercent": 62,
+      "rawPoints": 62,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "self_validate_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 3",
+      "scorePercent": 43.48,
+      "rawPoints": 43.48,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "truth_audit_v2",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
     }
   ],
   "defaultDetectionProfile": "official-v4",

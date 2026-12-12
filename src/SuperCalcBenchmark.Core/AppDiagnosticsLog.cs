@@ -22,7 +22,7 @@ public sealed class AppDiagnosticsLog : IDisposable
     private string _activeContext = "idle";
     private bool _disposed;
 
-    public AppDiagnosticsLog(string? logsDirectory = null, string appVersion = "0.8.7")
+    public AppDiagnosticsLog(string? logsDirectory = null, string appVersion = "0.8.8")
     {
         AppVersion = string.IsNullOrWhiteSpace(appVersion) ? "unknown" : appVersion.Trim();
         LogsDirectory = string.IsNullOrWhiteSpace(logsDirectory)

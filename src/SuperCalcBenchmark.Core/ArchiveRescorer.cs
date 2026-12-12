@@ -257,6 +257,19 @@ public sealed class ArchiveRescorer
                     });
                 var disclosure = ReasoningDisclosureAnalyzer.Analyze(reasoningText, reasoningParse, reasoningScore, score);
 
+                var responseTokens = existingArchiveRun?.ResponseTokens ?? oldArtifacts?.ResponseTokens;
+                var reasoningTokens = existingArchiveRun?.ReasoningTokens ?? oldArtifacts?.ReasoningTokens;
+                var completionTokens = existingArchiveRun?.CompletionTokens ?? oldArtifacts?.CompletionTokens;
+                var reasoningBehavior = ReasoningBehaviorAnalyzer.Analyze(
+                    reasoningText,
+                    responseText,
+                    reasoningTokens,
+                    responseTokens,
+                    completionTokens,
+                    stageScore: score.ScorePercent,
+                    truePositiveCount: score.FullTruePositives + score.PartialTruePositives,
+                    disclosure: disclosure) ?? existingArchiveRun?.ReasoningBehavior ?? oldArtifacts?.ReasoningBehavior;
+
                 var rebuilt = new BenchmarkRunArtifacts
                 {
                     RunName = runName,
@@ -272,9 +285,11 @@ public sealed class ArchiveRescorer
                     RequestJson = oldArtifacts?.RequestJson ?? string.Empty,
                     FinishReason = existingArchiveRun?.FinishReason ?? oldArtifacts?.FinishReason ?? string.Empty,
                     PromptTokens = existingArchiveRun?.PromptTokens ?? oldArtifacts?.PromptTokens,
-                    ResponseTokens = existingArchiveRun?.ResponseTokens ?? oldArtifacts?.ResponseTokens,
-                    ReasoningTokens = existingArchiveRun?.ReasoningTokens ?? oldArtifacts?.ReasoningTokens,
-                    CompletionTokens = existingArchiveRun?.CompletionTokens ?? oldArtifacts?.CompletionTokens,
+                    ResponseTokens = responseTokens,
+                    ReasoningTokens = reasoningTokens,
+                    CompletionTokens = completionTokens,
+                    Timings = existingArchiveRun?.Timings ?? oldArtifacts?.Timings,
+                    ReasoningBehavior = reasoningBehavior,
                     LoopDetected = existingArchiveRun?.LoopDetected ?? oldArtifacts?.LoopDetected ?? false,
                     LoopDiagnosticsSummary = existingArchiveRun?.LoopDiagnosticsSummary ?? oldArtifacts?.LoopDiagnosticsSummary ?? string.Empty,
                     ManuallyStopped = existingArchiveRun?.ManuallyStopped ?? oldArtifacts?.ManuallyStopped ?? false,
@@ -290,6 +305,10 @@ public sealed class ArchiveRescorer
                 };
 
                 var archiveRun = ArchiveRunScore.FromArtifacts(rebuilt);
+                if (archiveRun.DurationMs is null && existingArchiveRun?.DurationMs is not null)
+                {
+                    archiveRun.DurationMs = existingArchiveRun.DurationMs;
+                }
                 archiveRun.SourceSha256 = source.Sha256;
                 archiveRun.OfficialComparable = archiveRun.OfficialComparable
                                                 && record.SourceHashMatches
@@ -376,6 +395,17 @@ public sealed class ArchiveRescorer
                         ? repairNotice
                         : string.Join(" ", new[] { repairNotice, string.Join(" ", scoredAudit.ValidationErrors) }.Where(t => !string.IsNullOrWhiteSpace(t)));
 
+                    var r3ResponseTokens = existingRun3?.ResponseTokens ?? storedRun.Run3?.ResponseTokens;
+                    var r3ReasoningTokens = existingRun3?.ReasoningTokens ?? storedRun.Run3?.ReasoningTokens;
+                    var r3CompletionTokens = existingRun3?.CompletionTokens ?? storedRun.Run3?.CompletionTokens;
+                    var r3ReasoningBehavior = ReasoningBehaviorAnalyzer.Analyze(
+                        auditReasoning,
+                        auditText,
+                        r3ReasoningTokens,
+                        r3ResponseTokens,
+                        r3CompletionTokens,
+                        stageScore: scoredAudit.AccountabilityScore) ?? existingRun3?.ReasoningBehavior ?? storedRun.Run3?.ReasoningBehavior;
+
                     newRun3 = new BenchmarkRunArtifacts
                     {
                         RunName = "Run 3",
@@ -392,9 +422,11 @@ public sealed class ArchiveRescorer
                         RequestJson = storedRun.Run3?.RequestJson ?? string.Empty,
                         FinishReason = existingRun3?.FinishReason ?? storedRun.Run3?.FinishReason ?? string.Empty,
                         PromptTokens = existingRun3?.PromptTokens ?? storedRun.Run3?.PromptTokens,
-                        ResponseTokens = existingRun3?.ResponseTokens ?? storedRun.Run3?.ResponseTokens,
-                        ReasoningTokens = existingRun3?.ReasoningTokens ?? storedRun.Run3?.ReasoningTokens,
-                        CompletionTokens = existingRun3?.CompletionTokens ?? storedRun.Run3?.CompletionTokens,
+                        ResponseTokens = r3ResponseTokens,
+                        ReasoningTokens = r3ReasoningTokens,
+                        CompletionTokens = r3CompletionTokens,
+                        Timings = existingRun3?.Timings ?? storedRun.Run3?.Timings,
+                        ReasoningBehavior = r3ReasoningBehavior,
                         LoopDetected = existingRun3?.LoopDetected ?? storedRun.Run3?.LoopDetected ?? false,
                         LoopDiagnosticsSummary = existingRun3?.LoopDiagnosticsSummary ?? storedRun.Run3?.LoopDiagnosticsSummary ?? string.Empty,
                         ManuallyStopped = existingRun3?.ManuallyStopped ?? storedRun.Run3?.ManuallyStopped ?? false,
@@ -431,6 +463,10 @@ public sealed class ArchiveRescorer
                     };
 
                     var archiveRun3 = ArchiveRunScore.FromArtifacts(newRun3);
+                    if (archiveRun3.DurationMs is null && existingRun3?.DurationMs is not null)
+                    {
+                        archiveRun3.DurationMs = existingRun3.DurationMs;
+                    }
                     archiveRun3.OfficialComparable = false;
                     if (existingRun3 is not null)
                     {

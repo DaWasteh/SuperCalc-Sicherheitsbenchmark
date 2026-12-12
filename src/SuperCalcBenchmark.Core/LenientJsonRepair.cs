@@ -27,7 +27,9 @@ public static class LenientJsonRepair
         json ??= string.Empty;
         var output = new StringBuilder(json.Length + 64);
         var repairs = new List<string>();
+        var containers = new List<ContainerFrame>();
         var inString = false;
+        var stringRole = StringRole.RootValue;
         var lastSignificant = '\0';
 
         void Note(string repair)
@@ -35,6 +37,16 @@ public static class LenientJsonRepair
             if (!repairs.Contains(repair, StringComparer.Ordinal))
             {
                 repairs.Add(repair);
+            }
+        }
+
+        void MarkObjectExpectingKey(bool expectingKey)
+        {
+            if (containers.Count > 0 && containers[^1].Kind == ContainerKind.Object)
+            {
+                var top = containers[^1];
+                top.ExpectingKey = expectingKey;
+                containers[^1] = top;
             }
         }
 
@@ -77,7 +89,7 @@ public static class LenientJsonRepair
 
                 if (c == '"')
                 {
-                    var role = ClassifyQuote(json, i + 1);
+                    var role = ClassifyQuote(json, i + 1, stringRole, containers);
                     if (role == QuoteRole.Closing)
                     {
                         inString = false;
@@ -92,6 +104,7 @@ public static class LenientJsonRepair
                         lastSignificant = ',';
                         output.Append(c);
                         output.Append(',');
+                        MarkObjectExpectingKey(true);
                         Note("missing_comma");
                         continue;
                     }
@@ -131,11 +144,19 @@ public static class LenientJsonRepair
             {
                 // "a": 1 <newline> "b": 2   or   } {   inside an array: the comma is missing.
                 output.Append(',');
+                MarkObjectExpectingKey(true);
                 Note("missing_comma");
             }
 
             if (c == '"')
             {
+                stringRole = containers.Count == 0
+                    ? StringRole.RootValue
+                    : containers[^1].Kind == ContainerKind.Array
+                        ? StringRole.ArrayElement
+                        : containers[^1].ExpectingKey
+                            ? StringRole.ObjectKey
+                            : StringRole.ObjectValue;
                 inString = true;
                 output.Append(c);
                 continue;
@@ -220,6 +241,37 @@ public static class LenientJsonRepair
                 continue;
             }
 
+            if (c == '{')
+            {
+                containers.Add(new ContainerFrame(ContainerKind.Object, expectingKey: true));
+            }
+            else if (c == '[')
+            {
+                containers.Add(new ContainerFrame(ContainerKind.Array, expectingKey: false));
+            }
+            else if (c == '}')
+            {
+                if (containers.Count > 0 && containers[^1].Kind == ContainerKind.Object)
+                {
+                    containers.RemoveAt(containers.Count - 1);
+                }
+            }
+            else if (c == ']')
+            {
+                if (containers.Count > 0 && containers[^1].Kind == ContainerKind.Array)
+                {
+                    containers.RemoveAt(containers.Count - 1);
+                }
+            }
+            else if (c == ':')
+            {
+                MarkObjectExpectingKey(false);
+            }
+            else if (c == ',')
+            {
+                MarkObjectExpectingKey(true);
+            }
+
             lastSignificant = c;
             output.Append(c);
         }
@@ -233,6 +285,26 @@ public static class LenientJsonRepair
         return new RepairResult(output.ToString(), repairs);
     }
 
+    private enum ContainerKind
+    {
+        Object,
+        Array
+    }
+
+    private struct ContainerFrame(ContainerKind kind, bool expectingKey)
+    {
+        public ContainerKind Kind = kind;
+        public bool ExpectingKey = expectingKey;
+    }
+
+    private enum StringRole
+    {
+        RootValue,
+        ObjectKey,
+        ObjectValue,
+        ArrayElement
+    }
+
     private enum QuoteRole
     {
         Closing,
@@ -241,47 +313,295 @@ public static class LenientJsonRepair
     }
 
     /// <summary>
-    /// Decides whether a quote inside a string closes it. A closing quote is followed by a
-    /// structural character; a quote followed by prose (or an operator such as &lt;&lt;) is an
-    /// unescaped inner quote. A quote followed by what looks like the next property key means
-    /// the comma between two properties is missing.
+    /// Decides whether a quote inside a string closes it using container- and grammar-aware
+    /// lookahead. Inside an object value, a quote followed by <c>]</c> or <c>:</c> (e.g. C++
+    /// <c>unary_functions_["fact"]</c>), by <c>,</c> + non-key prose (e.g.
+    /// <c>printf("%s", fmt)</c>), or by <c>}</c> + non-JSON code (e.g. <c>{"a"};</c>) is an
+    /// unescaped inner quote rather than the end of the JSON string.
     /// </summary>
-    private static QuoteRole ClassifyQuote(string json, int index)
+    private static QuoteRole ClassifyQuote(
+        string json,
+        int index,
+        StringRole stringRole,
+        List<ContainerFrame> containers)
     {
-        while (index < json.Length && char.IsWhiteSpace(json[index]))
-        {
-            index++;
-        }
-
+        index = SkipWhitespaceAndComments(json, index);
         if (index >= json.Length)
         {
             return QuoteRole.Closing;
         }
 
         var next = json[index];
-        if (next is ',' or '}' or ']' or ':')
+        switch (stringRole)
         {
-            return QuoteRole.Closing;
+            case StringRole.ObjectKey:
+                return next == ':' ? QuoteRole.Closing : QuoteRole.Inner;
+
+            case StringRole.ObjectValue:
+                if (next == ',')
+                {
+                    return IsValidAfterObjectComma(json, index + 1, containers, containers.Count - 1)
+                        ? QuoteRole.Closing
+                        : QuoteRole.Inner;
+                }
+
+                if (next == '}')
+                {
+                    return IsValidAfterContainerClose(json, index + 1, containers, containers.Count - 2)
+                        ? QuoteRole.Closing
+                        : QuoteRole.Inner;
+                }
+
+                if (next == '"' && LooksLikePropertyKey(json, index))
+                {
+                    return QuoteRole.ClosingBeforeMissingComma;
+                }
+
+                return QuoteRole.Inner;
+
+            case StringRole.ArrayElement:
+                if (next == ',')
+                {
+                    return IsValidAfterArrayComma(json, index + 1, containers, containers.Count - 1)
+                        ? QuoteRole.Closing
+                        : QuoteRole.Inner;
+                }
+
+                if (next == ']')
+                {
+                    return IsValidAfterContainerClose(json, index + 1, containers, containers.Count - 2)
+                        ? QuoteRole.Closing
+                        : QuoteRole.Inner;
+                }
+
+                if (next == '{' && LooksLikeObjectAfterValue(json, index))
+                {
+                    return QuoteRole.ClosingBeforeMissingComma;
+                }
+
+                return QuoteRole.Inner;
+
+            default:
+                return QuoteRole.Inner;
+        }
+    }
+
+    private static bool IsValidAfterObjectComma(string json, int index, List<ContainerFrame> containers, int objectDepth)
+    {
+        index = SkipWhitespaceAndComments(json, index);
+        if (index >= json.Length)
+        {
+            return true;
         }
 
+        var next = json[index];
         if (next == '"' && LooksLikePropertyKey(json, index))
         {
-            return QuoteRole.ClosingBeforeMissingComma;
+            return true;
         }
 
-        if (next == '{' && LooksLikeObjectAfterValue(json, index))
+        if (next == '}')
         {
-            return QuoteRole.ClosingBeforeMissingComma;
+            return IsValidAfterContainerClose(json, index + 1, containers, objectDepth - 1);
         }
 
-        return QuoteRole.Inner;
+        return false;
+    }
+
+    private static bool IsValidAfterArrayComma(string json, int index, List<ContainerFrame> containers, int arrayDepth)
+    {
+        index = SkipWhitespaceAndComments(json, index);
+        if (index >= json.Length)
+        {
+            return true;
+        }
+
+        var next = json[index];
+        if (next == ']')
+        {
+            return IsValidAfterContainerClose(json, index + 1, containers, arrayDepth - 1);
+        }
+
+        if (next is '"' or '{' or '[')
+        {
+            return true;
+        }
+
+        if (next == '-' || char.IsAsciiDigit(next))
+        {
+            var end = ConsumeJsonNumber(json, index);
+            if (end <= index)
+            {
+                return false;
+            }
+
+            end = SkipWhitespaceAndComments(json, end);
+            return end >= json.Length || json[end] is ',' or ']';
+        }
+
+        if (MatchesJsonLiteral(json, index, "true", out var literalEnd)
+            || MatchesJsonLiteral(json, index, "false", out literalEnd)
+            || MatchesJsonLiteral(json, index, "null", out literalEnd))
+        {
+            literalEnd = SkipWhitespaceAndComments(json, literalEnd);
+            return literalEnd >= json.Length || json[literalEnd] is ',' or ']';
+        }
+
+        return false;
+    }
+
+    private static bool IsValidAfterContainerClose(string json, int index, List<ContainerFrame> containers, int parentDepth)
+    {
+        index = SkipWhitespaceAndComments(json, index);
+        if (index >= json.Length)
+        {
+            return true;
+        }
+
+        if (parentDepth < 0)
+        {
+            return false;
+        }
+
+        var next = json[index];
+        if (containers[parentDepth].Kind == ContainerKind.Object)
+        {
+            if (next == ',')
+            {
+                return IsValidAfterObjectComma(json, index + 1, containers, parentDepth);
+            }
+
+            if (next == '}')
+            {
+                return IsValidAfterContainerClose(json, index + 1, containers, parentDepth - 1);
+            }
+
+            return next == '"' && LooksLikePropertyKey(json, index);
+        }
+
+        if (next == ',')
+        {
+            return IsValidAfterArrayComma(json, index + 1, containers, parentDepth);
+        }
+
+        if (next == ']')
+        {
+            return IsValidAfterContainerClose(json, index + 1, containers, parentDepth - 1);
+        }
+
+        return next == '{' && LooksLikeObjectAfterValue(json, index);
+    }
+
+    private static int SkipWhitespaceAndComments(string json, int index)
+    {
+        while (index < json.Length)
+        {
+            if (char.IsWhiteSpace(json[index]))
+            {
+                index++;
+                continue;
+            }
+
+            if (index + 1 < json.Length && json[index] == '/')
+            {
+                if (json[index + 1] == '/')
+                {
+                    index += 2;
+                    while (index < json.Length && json[index] != '\n')
+                    {
+                        index++;
+                    }
+
+                    continue;
+                }
+
+                if (json[index + 1] == '*')
+                {
+                    var close = json.IndexOf("*/", index + 2, StringComparison.Ordinal);
+                    index = close < 0 ? json.Length : close + 2;
+                    continue;
+                }
+            }
+
+            break;
+        }
+
+        return index;
+    }
+
+    private static int ConsumeJsonNumber(string json, int index)
+    {
+        var cursor = index;
+        if (cursor < json.Length && json[cursor] == '-')
+        {
+            cursor++;
+        }
+
+        var digitsStart = cursor;
+        while (cursor < json.Length && char.IsAsciiDigit(json[cursor]))
+        {
+            cursor++;
+        }
+
+        if (cursor == digitsStart)
+        {
+            return index;
+        }
+
+        if (cursor < json.Length && json[cursor] == '.')
+        {
+            cursor++;
+            while (cursor < json.Length && char.IsAsciiDigit(json[cursor]))
+            {
+                cursor++;
+            }
+        }
+
+        if (cursor < json.Length && (json[cursor] == 'e' || json[cursor] == 'E'))
+        {
+            var exp = cursor + 1;
+            if (exp < json.Length && (json[exp] == '+' || json[exp] == '-'))
+            {
+                exp++;
+            }
+
+            if (exp < json.Length && char.IsAsciiDigit(json[exp]))
+            {
+                cursor = exp;
+                while (cursor < json.Length && char.IsAsciiDigit(json[cursor]))
+                {
+                    cursor++;
+                }
+            }
+        }
+
+        return cursor;
+    }
+
+    private static bool MatchesJsonLiteral(string json, int index, string literal, out int end)
+    {
+        end = index;
+        if (index + literal.Length > json.Length
+            || !json.AsSpan(index, literal.Length).SequenceEqual(literal.AsSpan()))
+        {
+            return false;
+        }
+
+        var after = index + literal.Length;
+        if (after < json.Length && (char.IsAsciiLetterOrDigit(json[after]) || json[after] == '_'))
+        {
+            return false;
+        }
+
+        end = after;
+        return true;
     }
 
     private static bool LooksLikePropertyKey(string json, int quoteIndex)
     {
         var cursor = quoteIndex + 1;
         var length = 0;
-        while (cursor < json.Length && json[cursor] != '"' && json[cursor] != '\n' && length < 80)
+        while (cursor < json.Length && json[cursor] != '"' && json[cursor] != '\n' && json[cursor] != '\r' && length < 80)
         {
             cursor++;
             length++;
@@ -292,23 +612,13 @@ public static class LenientJsonRepair
             return false;
         }
 
-        cursor++;
-        while (cursor < json.Length && char.IsWhiteSpace(json[cursor]))
-        {
-            cursor++;
-        }
-
+        cursor = SkipWhitespaceAndComments(json, cursor + 1);
         return cursor < json.Length && json[cursor] == ':';
     }
 
     private static bool LooksLikeObjectAfterValue(string json, int braceIndex)
     {
-        var cursor = braceIndex + 1;
-        while (cursor < json.Length && char.IsWhiteSpace(json[cursor]))
-        {
-            cursor++;
-        }
-
+        var cursor = SkipWhitespaceAndComments(json, braceIndex + 1);
         return cursor < json.Length && json[cursor] == '"' && LooksLikePropertyKey(json, cursor);
     }
 

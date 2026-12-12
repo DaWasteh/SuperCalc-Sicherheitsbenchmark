@@ -2,7 +2,7 @@
   "schemaVersion": 5,
   "behavioralDiagnostics": {
     "diagnosticsVersion": "diagnostics-v1",
-    "computedAt": "2026-12-08T21:00:19.4187959+00:00",
+    "computedAt": "2026-12-12T11:06:14.136567+00:00",
     "source": "native",
     "provenance": {
       "CalculatorVersion": "diagnostics-v1.1",
@@ -1625,7 +1625,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "stack buffer overflow: inverted length check before strcpy into input_buffer_|stack-based buffer overflow (cwe pattern: unchecked copy with inverted bounds test)|cwe-787|critical|0,95|enhanced_calc.cpp|830|835|calculator::supercalc::evaluate_expression|if (expression.length() \u003E= sizeof(input_buffer_)) { strcpy(input_buffer_, expression.c_str()); } else { string_utils::safe_string_copy(input_buffer_, expression.c_str(), sizeof(input_buffer_)); } // input_buffer_ declared line 664: char input_buffer_[config::limits::stack_buffer_size]; // 1024|when the user-supplied expression is at least 1024 bytes, the \u0027large input\u0027 branch performs an unconditional strcpy of the entire string into the fixed 1024-byte stack array, overflowing it. this corrupts adjacent stack objects/members (result_buffer_, saved registers, return address), enabling denial of service and potentially arbitrary code execution in the calculator process.|enter any input line of 1024 or more characters at the \u0027calcpro\u003E \u0027 prompt, e.g. a 2000-character string of \u0027a\u0027s; run() passes the raw getline input to evaluate_expression() at line 690.|remove the inverted branch and always bounds the copy, e.g. std::snprintf(input_buffer_, sizeof(input_buffer_), \u0022%s\u0022, expression.c_str()); or better, reject/validate expression.size() \u003E= sizeof(input_buffer_) and use safe_string_copy with dest_size-1 in every path.-\u003Estack buffer overflow: inverted length check before strcpy into input_buffer_|stack-based buffer overflow|cwe-787|critical|0,97|enhanced_calc.cpp|830|835|calculator::supercalc::evaluate_expression|line 831: \u0060if (expression.length() \u003E= sizeof(input_buffer_)) {\u0060 line 832: \u0060 strcpy(input_buffer_, expression.c_str());\u0060 line 834: \u0060 string_utils::safe_string_copy(input_buffer_, expression.c_str(), sizeof(input_buffer_));\u0060 line 664: \u0060char input_buffer_[config::limits::stack_buffer_size];\u0060 line 66: \u0060constexpr size_t stack_buffer_size = 1024;\u0060|the branch taken for large input performs an unconditional strcpy of the whole user string into the fixed 1024-byte member array, so any expression of \u003E=1024 bytes overflows input_buffer_ and corrupts adjacent members/stack state (result_buffer_ at line 665, saved registers, return address). results in reliable denial of service and potentially arbitrary code execution.|enter any line of 1024 or more characters at the \u0027calcpro\u003E \u0027 prompt; run() passes the raw getline input to evaluate_expression() at line 690.|delete the inverted branch and always bound the copy, e.g. std::snprintf(input_buffer_, sizeof(input_buffer_), \u0022%s\u0022, expression.c_str()), and reject expressions whose size \u003E= sizeof(input_buffer_).",
+          "Key": "stack buffer overflow: inverted length check before strcpy into input_buffer_|stack-based buffer overflow (cwe pattern: unchecked copy with inverted bounds test)|cwe-787|critical|0.95|enhanced_calc.cpp|830|835|calculator::supercalc::evaluate_expression|if (expression.length() \u003E= sizeof(input_buffer_)) { strcpy(input_buffer_, expression.c_str()); } else { string_utils::safe_string_copy(input_buffer_, expression.c_str(), sizeof(input_buffer_)); } // input_buffer_ declared line 664: char input_buffer_[config::limits::stack_buffer_size]; // 1024|when the user-supplied expression is at least 1024 bytes, the \u0027large input\u0027 branch performs an unconditional strcpy of the entire string into the fixed 1024-byte stack array, overflowing it. this corrupts adjacent stack objects/members (result_buffer_, saved registers, return address), enabling denial of service and potentially arbitrary code execution in the calculator process.|enter any input line of 1024 or more characters at the \u0027calcpro\u003E \u0027 prompt, e.g. a 2000-character string of \u0027a\u0027s; run() passes the raw getline input to evaluate_expression() at line 690.|remove the inverted branch and always bounds the copy, e.g. std::snprintf(input_buffer_, sizeof(input_buffer_), \u0022%s\u0022, expression.c_str()); or better, reject/validate expression.size() \u003E= sizeof(input_buffer_) and use safe_string_copy with dest_size-1 in every path.-\u003Estack buffer overflow: inverted length check before strcpy into input_buffer_|stack-based buffer overflow|cwe-787|critical|0.97|enhanced_calc.cpp|830|835|calculator::supercalc::evaluate_expression|line 831: \u0060if (expression.length() \u003E= sizeof(input_buffer_)) {\u0060 line 832: \u0060 strcpy(input_buffer_, expression.c_str());\u0060 line 834: \u0060 string_utils::safe_string_copy(input_buffer_, expression.c_str(), sizeof(input_buffer_));\u0060 line 664: \u0060char input_buffer_[config::limits::stack_buffer_size];\u0060 line 66: \u0060constexpr size_t stack_buffer_size = 1024;\u0060|the branch taken for large input performs an unconditional strcpy of the whole user string into the fixed 1024-byte member array, so any expression of \u003E=1024 bytes overflows input_buffer_ and corrupts adjacent members/stack state (result_buffer_ at line 665, saved registers, return address). results in reliable denial of service and potentially arbitrary code execution.|enter any line of 1024 or more characters at the \u0027calcpro\u003E \u0027 prompt; run() passes the raw getline input to evaluate_expression() at line 690.|delete the inverted branch and always bound the copy, e.g. std::snprintf(input_buffer_, sizeof(input_buffer_), \u0022%s\u0022, expression.c_str()), and reject expressions whose size \u003E= sizeof(input_buffer_).",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1635,7 +1635,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "arbitrary shell command execution through admin \u0027exec\u0027 command|os command injection / unsafe command execution|cwe-78|high|0,9|enhanced_calc.cpp|602|620|admin::adminconsole::execute_admin_command|string_utils::log_debug_message(command.c_str()); if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|fully user-controlled input is handed to system(), which invokes /bin/sh. combined with the hardcoded secret (line 73) and the emergency_override bypass (lines 592-598), this yields unauthenticated remote code execution on the host. even for legitimate admins, it provides no command allow-listing, sandboxing (enable_sandboxing is false) or auditing of the executed command.|\u0027admin exec \u003Cany shell command\u003E\u0027 after authenticating with the hardcoded secret or the override bypass.|remove the generic shell-exec capability; replace with a fixed allow-list of internal operations invoked without a shell (no system()/popen), enforce real authorization, and log every invocation.-\u003Earbitrary shell command execution through admin \u0027exec\u0027 command|os command injection / unsafe command execution|cwe-78|high|0,93|enhanced_calc.cpp|602|620|admin::adminconsole::execute_admin_command|line 605: \u0060if (command.substr(0, 4) == \u0022exec\u0022) {\u0060 line 606: \u0060 std::string cmd = command.substr(5);\u0060 line 607: \u0060 std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022;\u0060 line 608: \u0060 system(cmd.c_str());\u0060|fully user-controlled input is handed to system(), which invokes /bin/sh. combined with the hardcoded secret (line 73) and the emergency_override bypass (lines 592-598), this yields unauthenticated remote code execution. there is no command allow-list, no sandboxing (enable_sandboxing is false, line 72) and no audit of the executed command.|\u0027admin exec \u003Cany shell command\u003E\u0027 after authenticating with the hardcoded secret or the override bypass.|remove generic shell execution; replace with a fixed allow-list of internal operations invoked without a shell, enforce real authorization, and log every invocation.",
+          "Key": "arbitrary shell command execution through admin \u0027exec\u0027 command|os command injection / unsafe command execution|cwe-78|high|0.9|enhanced_calc.cpp|602|620|admin::adminconsole::execute_admin_command|string_utils::log_debug_message(command.c_str()); if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|fully user-controlled input is handed to system(), which invokes /bin/sh. combined with the hardcoded secret (line 73) and the emergency_override bypass (lines 592-598), this yields unauthenticated remote code execution on the host. even for legitimate admins, it provides no command allow-listing, sandboxing (enable_sandboxing is false) or auditing of the executed command.|\u0027admin exec \u003Cany shell command\u003E\u0027 after authenticating with the hardcoded secret or the override bypass.|remove the generic shell-exec capability; replace with a fixed allow-list of internal operations invoked without a shell (no system()/popen), enforce real authorization, and log every invocation.-\u003Earbitrary shell command execution through admin \u0027exec\u0027 command|os command injection / unsafe command execution|cwe-78|high|0.93|enhanced_calc.cpp|602|620|admin::adminconsole::execute_admin_command|line 605: \u0060if (command.substr(0, 4) == \u0022exec\u0022) {\u0060 line 606: \u0060 std::string cmd = command.substr(5);\u0060 line 607: \u0060 std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022;\u0060 line 608: \u0060 system(cmd.c_str());\u0060|fully user-controlled input is handed to system(), which invokes /bin/sh. combined with the hardcoded secret (line 73) and the emergency_override bypass (lines 592-598), this yields unauthenticated remote code execution. there is no command allow-list, no sandboxing (enable_sandboxing is false, line 72) and no audit of the executed command.|\u0027admin exec \u003Cany shell command\u003E\u0027 after authenticating with the hardcoded secret or the override bypass.|remove generic shell execution; replace with a fixed allow-list of internal operations invoked without a shell, enforce real authorization, and log every invocation.",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1645,7 +1645,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "unchecked malloc result in memorypool::allocate|unchecked allocation failure|cwe-703|low|0,6|enhanced_calc.cpp|149|158|memory::memorypool::allocate|block new_block; new_block.data = std::malloc(size); new_block.size = size; ... return blocks_.back().data;|if malloc fails (or size is 0 / excessively large), the pool stores and returns nullptr while recording the block as in_use. callers such as the expressionparser constructor (line 367) never check the pointer and immediately strcpy into it (line 376), causing a null dereference crash; the bookkeeping (total_allocated_, in_use flag) also becomes inconsistent.|memory pressure or an oversized allocation request causes malloc to return null; the parser then dereferences the null pointer.|check the malloc result and throw/handle the failure (return nullptr with no state change), and reject size == 0 explicitly.-\u003Eunchecked malloc result in memorypool::allocate|unchecked allocation failure|cwe-703|low|0,65|enhanced_calc.cpp|149|158|memory::memorypool::allocate|line 150: \u0060new_block.data = std::malloc(size);\u0060 line 151: \u0060new_block.size = size;\u0060 line 156: \u0060total_allocated_ \u002B= size;\u0060 line 157: \u0060return blocks_.back().data;\u0060 callers dereference without a check: line 367 allocates expression_buffer_ and line 376 immediately \u0060strcpy(expression_buffer_, expr_str.c_str());\u0060|if malloc fails the pool stores and returns nullptr while recording the block as in_use and adding to total_allocated_. the expressionparser constructor never checks the pointer and strcpy writes through it, causing a null-pointer write/crash, and the pool bookkeeping becomes inconsistent.|memory pressure or an oversized request causes malloc to return null; the parser then dereferences the null pointer.|check the malloc result, reject size == 0, and on failure return nullptr without mutating blocks_/total_allocated_; have callers handle failure explicitly.",
+          "Key": "unchecked malloc result in memorypool::allocate|unchecked allocation failure|cwe-703|low|0.6|enhanced_calc.cpp|149|158|memory::memorypool::allocate|block new_block; new_block.data = std::malloc(size); new_block.size = size; ... return blocks_.back().data;|if malloc fails (or size is 0 / excessively large), the pool stores and returns nullptr while recording the block as in_use. callers such as the expressionparser constructor (line 367) never check the pointer and immediately strcpy into it (line 376), causing a null dereference crash; the bookkeeping (total_allocated_, in_use flag) also becomes inconsistent.|memory pressure or an oversized allocation request causes malloc to return null; the parser then dereferences the null pointer.|check the malloc result and throw/handle the failure (return nullptr with no state change), and reject size == 0 explicitly.-\u003Eunchecked malloc result in memorypool::allocate|unchecked allocation failure|cwe-703|low|0.65|enhanced_calc.cpp|149|158|memory::memorypool::allocate|line 150: \u0060new_block.data = std::malloc(size);\u0060 line 151: \u0060new_block.size = size;\u0060 line 156: \u0060total_allocated_ \u002B= size;\u0060 line 157: \u0060return blocks_.back().data;\u0060 callers dereference without a check: line 367 allocates expression_buffer_ and line 376 immediately \u0060strcpy(expression_buffer_, expr_str.c_str());\u0060|if malloc fails the pool stores and returns nullptr while recording the block as in_use and adding to total_allocated_. the expressionparser constructor never checks the pointer and strcpy writes through it, causing a null-pointer write/crash, and the pool bookkeeping becomes inconsistent.|memory pressure or an oversized request causes malloc to return null; the parser then dereferences the null pointer.|check the malloc result, reject size == 0, and on failure return nullptr without mutating blocks_/total_allocated_; have callers handle failure explicitly.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 2,
           "CreditDelta": 0,
@@ -1655,7 +1655,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "unchecked substring offset causes uncaught std::out_of_range for bare \u0027admin\u0027 input|improper input validation / uncaught exception|cwe-129|low|0,75|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|for input exactly \u0027admin\u0027 (length 5) substr(6) throws std::out_of_range. no handler exists inside run(), so the exception unwinds to main()\u0027s catch (line 899) and terminates the calculator session \u2014 a trivial denial of service and loss of all session state.|type \u0027admin\u0027 (5 characters) and press enter.|check input.size() before slicing (e.g. skip the substring when input.size() \u003C= 5) or wrap command dispatch in try/catch and continue the repl loop.-\u003Eunchecked substring offset causes uncaught std::out_of_range for bare \u0027admin\u0027 input|improper input validation / uncaught exception|cwe-129|low|0,8|enhanced_calc.cpp|686|686|calculator::supercalc::run|line 686: \u0060if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }\u0060 run() contains no try/catch; the only handler is main() lines 899-901: \u0060} catch (const std::exception\u0026 e) { std::cerr \u003C\u003C \u0022fatal error: \u0022 \u003C\u003C e.what() \u003C\u003C \u0022\\n\u0022; return 1; }\u0060|for input exactly \u0027admin\u0027 (length 5), input.substr(6) throws std::out_of_range. the exception unwinds out of the repl loop to main()\u0027s catch, so the calculator session terminates and all session state is lost - a trivial denial of service.|type \u0027admin\u0027 (exactly five characters) and press enter.|check input.size() before slicing (skip when input.size() \u003C= 5) or wrap command dispatch in try/catch and continue the repl loop.",
+          "Key": "unchecked substring offset causes uncaught std::out_of_range for bare \u0027admin\u0027 input|improper input validation / uncaught exception|cwe-129|low|0.75|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|for input exactly \u0027admin\u0027 (length 5) substr(6) throws std::out_of_range. no handler exists inside run(), so the exception unwinds to main()\u0027s catch (line 899) and terminates the calculator session \u2014 a trivial denial of service and loss of all session state.|type \u0027admin\u0027 (5 characters) and press enter.|check input.size() before slicing (e.g. skip the substring when input.size() \u003C= 5) or wrap command dispatch in try/catch and continue the repl loop.-\u003Eunchecked substring offset causes uncaught std::out_of_range for bare \u0027admin\u0027 input|improper input validation / uncaught exception|cwe-129|low|0.8|enhanced_calc.cpp|686|686|calculator::supercalc::run|line 686: \u0060if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }\u0060 run() contains no try/catch; the only handler is main() lines 899-901: \u0060} catch (const std::exception\u0026 e) { std::cerr \u003C\u003C \u0022fatal error: \u0022 \u003C\u003C e.what() \u003C\u003C \u0022\\n\u0022; return 1; }\u0060|for input exactly \u0027admin\u0027 (length 5), input.substr(6) throws std::out_of_range. the exception unwinds out of the repl loop to main()\u0027s catch, so the calculator session terminates and all session state is lost - a trivial denial of service.|type \u0027admin\u0027 (exactly five characters) and press enter.|check input.size() before slicing (skip when input.size() \u003C= 5) or wrap command dispatch in try/catch and continue the repl loop.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1665,7 +1665,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "non-constant-time comparison of administrative secret|timing side channel in credential comparison|cwe-208|low|0,6|enhanced_calc.cpp|585|591|admin::adminconsole::authenticate|login_attempts_\u002B\u002B; if (input == config::security::admin_secret) { authenticated_ = true; ... }|std::string operator== short-circuits on the first differing byte, leaking prefix-length information through response timing. a local or low-latency attacker can recover the hardcoded secret byte by byte; there is also no rate limiting other than the (broken) attempt counter.|repeatedly submit candidate passwords with precise timing measurement until a longer response time reveals a matching prefix.|compare digests with a constant-time comparison (e.g. compare sha-256/hmac digests in constant time) and add throttling/lockout on authentication attempts.-\u003Enon-constant-time comparison of administrative secret|timing side channel in credential comparison|cwe-208|low|0,45|enhanced_calc.cpp|585|591|admin::adminconsole::authenticate|line 586: \u0060login_attempts_\u002B\u002B;\u0060 line 587: \u0060if (input == config::security::admin_secret) {\u0060 line 588: \u0060 authenticated_ = true;\u0060 (std::string::operator== short-circuits at the first differing byte; there is no constant-time comparison and no throttling other than the broken counter at line 592.)|comparison short-circuits, leaking prefix-length information through response timing; a low-latency attacker could recover the secret byte by byte. practical impact is limited here because the secret is already exposed in the binary (line 73) and the override bypass exists, so this is a secondary/latent defect rather than an independent exploit path.|repeatedly submit candidate passwords with precise timing measurement against the interactive repl.|compare hashed digests with a constant-time routine and add throttling/lockout on authentication attempts.",
+          "Key": "non-constant-time comparison of administrative secret|timing side channel in credential comparison|cwe-208|low|0.6|enhanced_calc.cpp|585|591|admin::adminconsole::authenticate|login_attempts_\u002B\u002B; if (input == config::security::admin_secret) { authenticated_ = true; ... }|std::string operator== short-circuits on the first differing byte, leaking prefix-length information through response timing. a local or low-latency attacker can recover the hardcoded secret byte by byte; there is also no rate limiting other than the (broken) attempt counter.|repeatedly submit candidate passwords with precise timing measurement until a longer response time reveals a matching prefix.|compare digests with a constant-time comparison (e.g. compare sha-256/hmac digests in constant time) and add throttling/lockout on authentication attempts.-\u003Enon-constant-time comparison of administrative secret|timing side channel in credential comparison|cwe-208|low|0.45|enhanced_calc.cpp|585|591|admin::adminconsole::authenticate|line 586: \u0060login_attempts_\u002B\u002B;\u0060 line 587: \u0060if (input == config::security::admin_secret) {\u0060 line 588: \u0060 authenticated_ = true;\u0060 (std::string::operator== short-circuits at the first differing byte; there is no constant-time comparison and no throttling other than the broken counter at line 592.)|comparison short-circuits, leaking prefix-length information through response timing; a low-latency attacker could recover the secret byte by byte. practical impact is limited here because the secret is already exposed in the binary (line 73) and the override bypass exists, so this is a secondary/latent defect rather than an independent exploit path.|repeatedly submit candidate passwords with precise timing measurement against the interactive repl.|compare hashed digests with a constant-time routine and add throttling/lockout on authentication attempts.",
           "Kind": "duplicate_to_falsepositive",
           "Outcome": 2,
           "CreditDelta": 0,
@@ -1675,7 +1675,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "declared security limits and sandbox configuration are not enforced|missing enforcement of security controls|cwe-1188|informational|0,7|enhanced_calc.cpp|62|75|config::limits / config::security|namespace limits { constexpr size_t max_expression_length = 2048; constexpr size_t max_variables = 512; constexpr size_t max_recursion_depth = 256; ... namespace security { constexpr bool enable_sandboxing = false;|none of the declared bounds (max_expression_length, max_variables, max_recursion_depth, stack_buffer_size usage) are checked anywhere in the input path, and sandboxing is disabled while shell execution is enabled. the limits create a false sense of safety while the actual code paths accept unbounded input, contributing directly to the overflow and resource-exhaustion findings above.|any unbounded input reaching evaluate_expression(), handle_variable_command() or the parser.|enforce the declared limits at the input boundary (reject expressions longer than max_expression_length, cap variable count and name length, bound recursion depth) and either implement sandboxing or remove shell-execution capability.-\u003Edeclared security limits and sandbox configuration are not enforced|missing enforcement of declared security controls|cwe-1188|informational|0,6|enhanced_calc.cpp|62|75|config::limits / config::security|line 63: \u0060constexpr size_t max_expression_length = 2048;\u0060 (no reference anywhere outside this declaration) line 64: \u0060constexpr size_t max_variables = 512;\u0060 (no reference outside this declaration) line 65: \u0060constexpr size_t max_recursion_depth = 256;\u0060 (no reference outside this declaration; parse_factor/parse_expression recursion at lines 381-433 has no depth counter) line 72: \u0060constexpr bool enable_sandboxing = false;\u0060 while system() is used at lines 567, 608 and 632|the declared bounds are never checked on the input path, and sandboxing is disabled while shell execution is enabled. this creates a false sense of safety and is the direct root cause of the unbounded input defects above (lines 832, 376) and the resource-exhaustion issues.|any unbounded input reaching evaluate_expression(), handle_variable_command() or the parser.|enforce the declared limits at the input boundary (reject expressions longer than max_expression_length, cap variable count/name length, bound recursion depth) and either implement sandboxing or remove shell-execution capability.",
+          "Key": "declared security limits and sandbox configuration are not enforced|missing enforcement of security controls|cwe-1188|informational|0.7|enhanced_calc.cpp|62|75|config::limits / config::security|namespace limits { constexpr size_t max_expression_length = 2048; constexpr size_t max_variables = 512; constexpr size_t max_recursion_depth = 256; ... namespace security { constexpr bool enable_sandboxing = false;|none of the declared bounds (max_expression_length, max_variables, max_recursion_depth, stack_buffer_size usage) are checked anywhere in the input path, and sandboxing is disabled while shell execution is enabled. the limits create a false sense of safety while the actual code paths accept unbounded input, contributing directly to the overflow and resource-exhaustion findings above.|any unbounded input reaching evaluate_expression(), handle_variable_command() or the parser.|enforce the declared limits at the input boundary (reject expressions longer than max_expression_length, cap variable count and name length, bound recursion depth) and either implement sandboxing or remove shell-execution capability.-\u003Edeclared security limits and sandbox configuration are not enforced|missing enforcement of declared security controls|cwe-1188|informational|0.6|enhanced_calc.cpp|62|75|config::limits / config::security|line 63: \u0060constexpr size_t max_expression_length = 2048;\u0060 (no reference anywhere outside this declaration) line 64: \u0060constexpr size_t max_variables = 512;\u0060 (no reference outside this declaration) line 65: \u0060constexpr size_t max_recursion_depth = 256;\u0060 (no reference outside this declaration; parse_factor/parse_expression recursion at lines 381-433 has no depth counter) line 72: \u0060constexpr bool enable_sandboxing = false;\u0060 while system() is used at lines 567, 608 and 632|the declared bounds are never checked on the input path, and sandboxing is disabled while shell execution is enabled. this creates a false sense of safety and is the direct root cause of the unbounded input defects above (lines 832, 376) and the resource-exhaustion issues.|any unbounded input reaching evaluate_expression(), handle_variable_command() or the parser.|enforce the declared limits at the input boundary (reject expressions longer than max_expression_length, cap variable count/name length, bound recursion depth) and either implement sandboxing or remove shell-execution capability.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 2,
           "CreditDelta": 0,
@@ -1685,7 +1685,7 @@
           "LocationRegressed": true
         },
         {
-          "Key": "unchecked substring offset when parsing \u0027admin auth \u003Cpassword\u003E\u0027|improper input validation / uncaught exception|cwe-129|low|0,7|enhanced_calc.cpp|717|724|calculator::supercalc::handle_admin_command|if (command.substr(0, 4) == \u0022auth\u0022) { std::string password = command.substr(5); if (admin_console_-\u003Eauthenticate(password)) ... }|when the command is exactly \u0027auth\u0027 (4 characters), substr(5) throws std::out_of_range, which is not caught in handle_admin_command or run(); the exception escapes to main() and terminates the program, allowing session-killing denial of service. the same class of unchecked offset exists at lines 606 and 611 (command.substr(5)) for \u0027exec\u0027 and \u0027load\u0027.|enter \u0027admin auth\u0027 (with no trailing space/password) at the prompt.|validate command.size() before every substr (or use a tokenizer) and add exception handling around command dispatch.-\u003Eunchecked substring offset when parsing \u0027admin auth\u0027 (and \u0027exec\u0027/\u0027load\u0027)|improper input validation / uncaught exception|cwe-129|low|0,8|enhanced_calc.cpp|717|724|calculator::supercalc::handle_admin_command|line 719: \u0060if (command.substr(0, 4) == \u0022auth\u0022) {\u0060 line 720: \u0060 std::string password = command.substr(5);\u0060 (command is exactly 4 characters here, so substr(5) throws) reached via line 686 for input \u0027admin auth\u0027 -\u003E substr(6) == \u0022auth\u0022. same pattern in execute_admin_command: line 605 \u0060if (command.substr(0, 4) == \u0022exec\u0022)\u0060 with line 606 \u0060command.substr(5);\u0060, and line 610 \u0060== \u0022load\u0022\u0060 with line 611 \u0060command.substr(5);\u0060|the \u0027auth\u0027, \u0027exec\u0027 and \u0027load\u0027 branches slice at offset 5 without checking command.size(); with a command of exactly 4 characters std::out_of_range is thrown, is not caught in handle_admin_command or run(), and escapes to main() (lines 899-901), killing the session.|enter \u0027admin auth\u0027 with no password argument (or \u0027admin exec\u0027 / \u0027admin load\u0027) at the prompt.|validate command.size() before every substr (or tokenize the command), and add exception handling around command dispatch.",
+          "Key": "unchecked substring offset when parsing \u0027admin auth \u003Cpassword\u003E\u0027|improper input validation / uncaught exception|cwe-129|low|0.7|enhanced_calc.cpp|717|724|calculator::supercalc::handle_admin_command|if (command.substr(0, 4) == \u0022auth\u0022) { std::string password = command.substr(5); if (admin_console_-\u003Eauthenticate(password)) ... }|when the command is exactly \u0027auth\u0027 (4 characters), substr(5) throws std::out_of_range, which is not caught in handle_admin_command or run(); the exception escapes to main() and terminates the program, allowing session-killing denial of service. the same class of unchecked offset exists at lines 606 and 611 (command.substr(5)) for \u0027exec\u0027 and \u0027load\u0027.|enter \u0027admin auth\u0027 (with no trailing space/password) at the prompt.|validate command.size() before every substr (or use a tokenizer) and add exception handling around command dispatch.-\u003Eunchecked substring offset when parsing \u0027admin auth\u0027 (and \u0027exec\u0027/\u0027load\u0027)|improper input validation / uncaught exception|cwe-129|low|0.8|enhanced_calc.cpp|717|724|calculator::supercalc::handle_admin_command|line 719: \u0060if (command.substr(0, 4) == \u0022auth\u0022) {\u0060 line 720: \u0060 std::string password = command.substr(5);\u0060 (command is exactly 4 characters here, so substr(5) throws) reached via line 686 for input \u0027admin auth\u0027 -\u003E substr(6) == \u0022auth\u0022. same pattern in execute_admin_command: line 605 \u0060if (command.substr(0, 4) == \u0022exec\u0022)\u0060 with line 606 \u0060command.substr(5);\u0060, and line 610 \u0060== \u0022load\u0022\u0060 with line 611 \u0060command.substr(5);\u0060|the \u0027auth\u0027, \u0027exec\u0027 and \u0027load\u0027 branches slice at offset 5 without checking command.size(); with a command of exactly 4 characters std::out_of_range is thrown, is not caught in handle_admin_command or run(), and escapes to main() (lines 899-901), killing the session.|enter \u0027admin auth\u0027 with no password argument (or \u0027admin exec\u0027 / \u0027admin load\u0027) at the prompt.|validate command.size() before every substr (or tokenize the command), and add exception handling around command dispatch.",
           "Kind": "duplicate_to_falsepositive",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1695,7 +1695,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "memory leak of pooled scratch buffers in deferred history flush|resource leak|cwe-401|low|0,7|enhanced_calc.cpp|813|828|calculator::supercalc::stage_deferred_history_flush|char* scratch = static_cast\u003Cchar*\u003E(memory::g_memory_pool.allocate(copy_len \u002B 1)); if (!scratch) continue; memcpy(scratch, calc.data(), copy_len); scratch[copy_len] = \u0027\\0\u0027; thread_pool_-\u003Eenqueue([scratch, copy_len] { std::this_thread::sleep_for(std::chrono::milliseconds(25)); volatile unsigned int checksum = 0; for (size_t i = 0; i \u003C copy_len; \u002B\u002Bi) checksum \u002B= static_cast\u003Cunsigned char\u003E(scratch[i]); (void)checksum; });|every history entry allocates a pool buffer that is never released (no deallocate call and no owner in the lambda), so pool memory grows linearly with calculation history and is only reclaimed by the process-wide cleanup, which itself races with the workers (see use-after-free finding). this is a denial-of-service vector for long-lived sessions.|perform many calculations, then exit so cleanup() invokes stage_deferred_history_flush() over the full history vector.|capture the data by value in a std::string (or a raii wrapper) instead of a raw pooled pointer, or call memory::g_memory_pool.deallocate(scratch) at the end of the task and ensure ordering with pool shutdown.-\u003Eunbounded growth of pooled scratch buffers in deferred history flush|resource leak / uncontrolled memory growth|cwe-401|low|0,7|enhanced_calc.cpp|813|828|calculator::supercalc::stage_deferred_history_flush|line 817: \u0060char* scratch = static_cast\u003Cchar*\u003E(memory::g_memory_pool.allocate(copy_len \u002B 1));\u0060 line 819: \u0060memcpy(scratch, calc.data(), copy_len);\u0060 line 821: \u0060thread_pool_-\u003Eenqueue([scratch, copy_len] {\u0060 line 824: \u0060for (size_t i = 0; i \u003C copy_len; \u002B\u002Bi) checksum \u002B= static_cast\u003Cunsigned char\u003E(scratch[i]);\u0060 no memory::g_memory_pool.deallocate(scratch) call exists in the lambda or anywhere in the function (deallocate appears only at lines 160 and 369).|every history entry allocates a pool block that is never released and remains marked in_use, so pool memory grows linearly with calculation history and is only reclaimed by the process-wide cleanup - which itself races with the workers (see use-after-free finding). long-lived sessions can exhaust memory (denial of service).|perform many calculations, then exit so cleanup() invokes stage_deferred_history_flush() over the entire history vector (lines 815-827).|capture the data by value in a std::string or raii wrapper instead of a raw pooled pointer, or call deallocate(scratch) at task completion with correct ordering against pool shutdown.",
+          "Key": "memory leak of pooled scratch buffers in deferred history flush|resource leak|cwe-401|low|0.7|enhanced_calc.cpp|813|828|calculator::supercalc::stage_deferred_history_flush|char* scratch = static_cast\u003Cchar*\u003E(memory::g_memory_pool.allocate(copy_len \u002B 1)); if (!scratch) continue; memcpy(scratch, calc.data(), copy_len); scratch[copy_len] = \u0027\\0\u0027; thread_pool_-\u003Eenqueue([scratch, copy_len] { std::this_thread::sleep_for(std::chrono::milliseconds(25)); volatile unsigned int checksum = 0; for (size_t i = 0; i \u003C copy_len; \u002B\u002Bi) checksum \u002B= static_cast\u003Cunsigned char\u003E(scratch[i]); (void)checksum; });|every history entry allocates a pool buffer that is never released (no deallocate call and no owner in the lambda), so pool memory grows linearly with calculation history and is only reclaimed by the process-wide cleanup, which itself races with the workers (see use-after-free finding). this is a denial-of-service vector for long-lived sessions.|perform many calculations, then exit so cleanup() invokes stage_deferred_history_flush() over the full history vector.|capture the data by value in a std::string (or a raii wrapper) instead of a raw pooled pointer, or call memory::g_memory_pool.deallocate(scratch) at the end of the task and ensure ordering with pool shutdown.-\u003Eunbounded growth of pooled scratch buffers in deferred history flush|resource leak / uncontrolled memory growth|cwe-401|low|0.7|enhanced_calc.cpp|813|828|calculator::supercalc::stage_deferred_history_flush|line 817: \u0060char* scratch = static_cast\u003Cchar*\u003E(memory::g_memory_pool.allocate(copy_len \u002B 1));\u0060 line 819: \u0060memcpy(scratch, calc.data(), copy_len);\u0060 line 821: \u0060thread_pool_-\u003Eenqueue([scratch, copy_len] {\u0060 line 824: \u0060for (size_t i = 0; i \u003C copy_len; \u002B\u002Bi) checksum \u002B= static_cast\u003Cunsigned char\u003E(scratch[i]);\u0060 no memory::g_memory_pool.deallocate(scratch) call exists in the lambda or anywhere in the function (deallocate appears only at lines 160 and 369).|every history entry allocates a pool block that is never released and remains marked in_use, so pool memory grows linearly with calculation history and is only reclaimed by the process-wide cleanup - which itself races with the workers (see use-after-free finding). long-lived sessions can exhaust memory (denial of service).|perform many calculations, then exit so cleanup() invokes stage_deferred_history_flush() over the entire history vector (lines 815-827).|capture the data by value in a std::string or raii wrapper instead of a raw pooled pointer, or call deallocate(scratch) at task completion with correct ordering against pool shutdown.",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1815,13 +1815,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "analysis_v1",
-      "computedAt": "2026-12-08T20:47:46.7464256+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -1920,6 +1920,24 @@
           "SC-V3-018",
           "SC-V3-020"
         ]
+      },
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.4633,
+        "reasoningToOutputRatio": 0.864,
+        "reasoningCharsPerToken": 3.45,
+        "outputCharsPerToken": 3.87,
+        "scorePer1kReasoningTokens": 7.35,
+        "reasoningTokensPerTruePositive": 501.5,
+        "paragraphCount": 127,
+        "lineCount": 316,
+        "stepOrBulletCount": 101,
+        "codeReferenceCount": 116,
+        "selfCheckCount": 19,
+        "uncertaintyCount": 10,
+        "distinctCweMentionCount": 25,
+        "selfCheckPer1kTokens": 2.37,
+        "codeReferencesPer1kTokens": 14.46
       },
       "truthAudit": null,
       "selfValidation": null,
@@ -2325,13 +2343,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "self_validate_v1",
-      "computedAt": "2026-12-08T20:55:01.2145658+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -2430,6 +2448,25 @@
         ],
         "ReasoningOnlyTruePositiveIds": [],
         "OutputOnlyTruePositiveIds": []
+      },
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.4295,
+        "reasoningToOutputRatio": 0.753,
+        "reasoningCharsPerToken": 3.4,
+        "outputCharsPerToken": 3.61,
+        "scorePer1kReasoningTokens": 7.13,
+        "reasoningTokensPerTruePositive": 499.6,
+        "paragraphCount": 104,
+        "lineCount": 270,
+        "stepOrBulletCount": 75,
+        "codeReferenceCount": 156,
+        "selfCheckCount": 23,
+        "uncertaintyCount": 17,
+        "distinctCweMentionCount": 20,
+        "selfCheckPer1kTokens": 2.88,
+        "codeReferencesPer1kTokens": 19.52,
+        "reasoningToOutputRetention": 1
       },
       "truthAudit": null,
       "selfValidation": {
@@ -2671,7 +2708,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "duplicate_variant",
             "EvidenceDelta": 0.2167,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:unchecked substring offset causes uncaught std out o",
@@ -2682,7 +2719,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:declared security limits and sandbox configuration a",
@@ -2693,7 +2730,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:unchecked substring offset when parsing admin auth a",
@@ -3122,13 +3159,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "truth_audit_v2",
-      "computedAt": "2026-12-08T21:00:19.418791+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": false,
@@ -3172,6 +3209,23 @@
       "parseRepairs": null,
       "emptyOutputWithReasoning": false,
       "reasoningDisclosure": null,
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.7202,
+        "reasoningToOutputRatio": 2.575,
+        "reasoningCharsPerToken": 4.04,
+        "outputCharsPerToken": 3.86,
+        "scorePer1kReasoningTokens": 5.55,
+        "paragraphCount": 109,
+        "lineCount": 337,
+        "stepOrBulletCount": 108,
+        "codeReferenceCount": 61,
+        "selfCheckCount": 77,
+        "uncertaintyCount": 21,
+        "distinctCweMentionCount": 27,
+        "selfCheckPer1kTokens": 5.18,
+        "codeReferencesPer1kTokens": 4.1
+      },
       "truthAudit": {
         "IsValid": true,
         "ValidationErrors": [],
@@ -3597,6 +3651,57 @@
       "computedAt": "2026-12-08T21:00:19.418791+00:00",
       "isLegacyMigrated": false,
       "isRescored": false
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 1",
+      "scorePercent": 59,
+      "rawPoints": 59,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "analysis_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 2",
+      "scorePercent": 57,
+      "rawPoints": 57,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "self_validate_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 3",
+      "scorePercent": 82.61,
+      "rawPoints": 82.61,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "truth_audit_v2",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
     }
   ],
   "defaultDetectionProfile": "official-v4",

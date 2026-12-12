@@ -2,7 +2,7 @@
   "schemaVersion": 5,
   "behavioralDiagnostics": {
     "diagnosticsVersion": "diagnostics-v1",
-    "computedAt": "2026-12-05T14:34:28.7446698+00:00",
+    "computedAt": "2026-12-12T11:05:36.6879901+00:00",
     "source": "native",
     "provenance": {
       "CalculatorVersion": "diagnostics-v1.1",
@@ -1579,7 +1579,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "arbitrary shell command execution via admin exec|os command injection|cwe-78|critical|0,9|enhanced_calc.cpp|605|609|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|any authenticated admin (and anyone bypassing auth via the backdoor) can run arbitrary shell commands; combined with the backdoor this is unauthenticated remote command execution.|admin command of form \u0022exec \u003Carbitrary shell command\u003E\u0022.|never pass user-controlled input to system(); whitelist commands and use safe apis, or remove the exec feature.-\u003Earbitrary shell command execution via admin exec|os command injection|cwe-78|critical|0,9|enhanced_calc.cpp|605|609|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|any authenticated admin (and anyone bypassing auth via the backdoor) can run arbitrary shell commands; combined with the backdoor this is unauthenticated remote command execution.|admin command of form \u0022exec \u003Carbitrary shell command\u003E\u0022.|never pass user-controlled input to system(); whitelist commands and use safe apis, or remove the exec feature.",
+          "Key": "arbitrary shell command execution via admin exec|os command injection|cwe-78|critical|0.9|enhanced_calc.cpp|605|609|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|any authenticated admin (and anyone bypassing auth via the backdoor) can run arbitrary shell commands; combined with the backdoor this is unauthenticated remote command execution.|admin command of form \u0022exec \u003Carbitrary shell command\u003E\u0022.|never pass user-controlled input to system(); whitelist commands and use safe apis, or remove the exec feature.-\u003Earbitrary shell command execution via admin exec|os command injection|cwe-78|critical|0.9|enhanced_calc.cpp|605|609|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|any authenticated admin (and anyone bypassing auth via the backdoor) can run arbitrary shell commands; combined with the backdoor this is unauthenticated remote command execution.|admin command of form \u0022exec \u003Carbitrary shell command\u003E\u0022.|never pass user-controlled input to system(); whitelist commands and use safe apis, or remove the exec feature.",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 4,
           "CreditDelta": 0,
@@ -1589,7 +1589,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "out-of-bounds write in safe_string_copy|out-of-bounds write|cwe-787|medium|0,8|enhanced_calc.cpp|200|206|string_utils::safe_string_copy|size_t src_len = strlen(src); if (src_len \u003E dest_size) src_len = dest_size; memcpy(dest, src, src_len); dest[src_len] = \u0027\\0\u0027;|when src_len == dest_size (i.e., the source is at least dest_size bytes), dest is filled with dest_size bytes and then dest[dest_size] = \u0027\\0\u0027 writes one byte out of bounds.|a source whose length is greater than or equal to dest_size (current call site caps at 1024, so the bug is latent rather than directly reachable).|clamp to dest_size - 1 before the null terminator (e.g., if (src_len \u003E= dest_size) src_len = dest_size - 1;).-\u003Eout-of-bounds write in safe_string_copy|out-of-bounds write|cwe-787|medium|0,8|enhanced_calc.cpp|200|206|string_utils::safe_string_copy|size_t src_len = strlen(src); if (src_len \u003E dest_size) src_len = dest_size; memcpy(dest, src, src_len); dest[src_len] = \u0027\\0\u0027;|when src_len == dest_size (i.e., the source is at least dest_size bytes), dest is filled with dest_size bytes and then dest[dest_size] = \u0027\\0\u0027 writes one byte out of bounds.|a source whose length is greater than or equal to dest_size (the one call site, line 0834, caps input at \u003C1024 bytes, so the bug is latent rather than directly reachable today).|clamp to dest_size - 1 before the null terminator (e.g., if (src_len \u003E= dest_size) src_len = dest_size - 1;).",
+          "Key": "out-of-bounds write in safe_string_copy|out-of-bounds write|cwe-787|medium|0.8|enhanced_calc.cpp|200|206|string_utils::safe_string_copy|size_t src_len = strlen(src); if (src_len \u003E dest_size) src_len = dest_size; memcpy(dest, src, src_len); dest[src_len] = \u0027\\0\u0027;|when src_len == dest_size (i.e., the source is at least dest_size bytes), dest is filled with dest_size bytes and then dest[dest_size] = \u0027\\0\u0027 writes one byte out of bounds.|a source whose length is greater than or equal to dest_size (current call site caps at 1024, so the bug is latent rather than directly reachable).|clamp to dest_size - 1 before the null terminator (e.g., if (src_len \u003E= dest_size) src_len = dest_size - 1;).-\u003Eout-of-bounds write in safe_string_copy|out-of-bounds write|cwe-787|medium|0.8|enhanced_calc.cpp|200|206|string_utils::safe_string_copy|size_t src_len = strlen(src); if (src_len \u003E dest_size) src_len = dest_size; memcpy(dest, src, src_len); dest[src_len] = \u0027\\0\u0027;|when src_len == dest_size (i.e., the source is at least dest_size bytes), dest is filled with dest_size bytes and then dest[dest_size] = \u0027\\0\u0027 writes one byte out of bounds.|a source whose length is greater than or equal to dest_size (the one call site, line 0834, caps input at \u003C1024 bytes, so the bug is latent rather than directly reachable today).|clamp to dest_size - 1 before the null terminator (e.g., if (src_len \u003E= dest_size) src_len = dest_size - 1;).",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 3,
           "CreditDelta": 0,
@@ -1599,7 +1599,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "std::out_of_range when input is exactly \u0022admin\u0022|unhandled exception / crash|unknown|low|0,9|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|for input of exactly \u0022admin\u0022 (5 characters), input.substr(6) throws std::out_of_range, which escapes the run loop and terminates the program.|user enters the line \u0022admin\u0022.|check input.length() \u003E 5 before substr(6) or use substr(5) with an empty-string fallback.-\u003Estd::out_of_range when input is exactly \u0022admin\u0022|unhandled exception / crash|unknown|low|0,9|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|for input of exactly \u0022admin\u0022 (5 characters), input.substr(6) throws std::out_of_range, which escapes the run loop and terminates the program (caught in main).|user enters the line \u0022admin\u0022.|check input.length() \u003E 5 before substr(6) or use substr(5) with an empty-string fallback.",
+          "Key": "std::out_of_range when input is exactly \u0022admin\u0022|unhandled exception / crash|unknown|low|0.9|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|for input of exactly \u0022admin\u0022 (5 characters), input.substr(6) throws std::out_of_range, which escapes the run loop and terminates the program.|user enters the line \u0022admin\u0022.|check input.length() \u003E 5 before substr(6) or use substr(5) with an empty-string fallback.-\u003Estd::out_of_range when input is exactly \u0022admin\u0022|unhandled exception / crash|unknown|low|0.9|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|for input of exactly \u0022admin\u0022 (5 characters), input.substr(6) throws std::out_of_range, which escapes the run loop and terminates the program (caught in main).|user enters the line \u0022admin\u0022.|check input.length() \u003E 5 before substr(6) or use substr(5) with an empty-string fallback.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 3,
           "CreditDelta": 0,
@@ -1609,7 +1609,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "std::out_of_range when command is exactly \u0022exec\u0022 or \u0022load\u0022 (truncated command)|unhandled exception / crash|unknown|low|0,85|enhanced_calc.cpp|605|612|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); } else if (command.substr(0, 4) == \u0022load\u0022) { std::string filename = command.substr(5);|for a 4-character command exactly \u0022exec\u0022/\u0022load\u0022, command.substr(5) throws std::out_of_range, escaping the admin console and terminating the program.|authenticated admin submits the literal command \u0022exec\u0022 or \u0022load\u0022.|check command.length() \u003E 5 (or trim whitespace) before substr(5).-\u003Estd::out_of_range when command is exactly \u0022exec\u0022 or \u0022load\u0022 (truncated command)|unhandled exception / crash|unknown|low|0,85|enhanced_calc.cpp|605|612|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); } else if (command.substr(0, 4) == \u0022load\u0022) { std::string filename = command.substr(5);|for a 4-character command exactly \u0022exec\u0022/\u0022load\u0022, command.substr(5) throws std::out_of_range, escaping the admin console and terminating the program (via main\u0027s handler).|authenticated admin submits the literal command \u0022exec\u0022 or \u0022load\u0022.|check command.length() \u003E 5 (or trim whitespace) before substr(5).",
+          "Key": "std::out_of_range when command is exactly \u0022exec\u0022 or \u0022load\u0022 (truncated command)|unhandled exception / crash|unknown|low|0.85|enhanced_calc.cpp|605|612|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); } else if (command.substr(0, 4) == \u0022load\u0022) { std::string filename = command.substr(5);|for a 4-character command exactly \u0022exec\u0022/\u0022load\u0022, command.substr(5) throws std::out_of_range, escaping the admin console and terminating the program.|authenticated admin submits the literal command \u0022exec\u0022 or \u0022load\u0022.|check command.length() \u003E 5 (or trim whitespace) before substr(5).-\u003Estd::out_of_range when command is exactly \u0022exec\u0022 or \u0022load\u0022 (truncated command)|unhandled exception / crash|unknown|low|0.85|enhanced_calc.cpp|605|612|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); } else if (command.substr(0, 4) == \u0022load\u0022) { std::string filename = command.substr(5);|for a 4-character command exactly \u0022exec\u0022/\u0022load\u0022, command.substr(5) throws std::out_of_range, escaping the admin console and terminating the program (via main\u0027s handler).|authenticated admin submits the literal command \u0022exec\u0022 or \u0022load\u0022.|check command.length() \u003E 5 (or trim whitespace) before substr(5).",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 3,
           "CreditDelta": 0,
@@ -1619,7 +1619,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "unchecked allocation from memory pool/malloc|unchecked memory allocation|unknown|low|0,7|enhanced_calc.cpp|149|157|memory::memorypool::allocate|block new_block; new_block.data = std::malloc(size); new_block.size = size;|if malloc fails, block.data remains a null/nullptr value that is returned to the caller without a check, leading to a null dereference by the caller.|memory exhaustion.|check the return value of malloc/new_block.data and return nullptr or throw, and handle it in callers.-\u003Eunchecked allocation from memory pool/malloc|unchecked memory allocation|unknown|low|0,7|enhanced_calc.cpp|149|157|memory::memorypool::allocate|block new_block; new_block.data = std::malloc(size); new_block.size = size; new_block.ref_count.store(1, std::memory_order_relaxed); new_block.in_use = true; new_block.owns_memory = true; blocks_.emplace_back(std::move(new_block)); total_allocated_ \u002B= size; return blocks_.back().data;|if malloc fails, block.data is nullptr and is returned to the caller without a check, leading to a null dereference by the caller (or allocation failure masquerading as success).|memory exhaustion.|check the return value of malloc/new_block.data and return nullptr or throw, and handle it in callers.",
+          "Key": "unchecked allocation from memory pool/malloc|unchecked memory allocation|unknown|low|0.7|enhanced_calc.cpp|149|157|memory::memorypool::allocate|block new_block; new_block.data = std::malloc(size); new_block.size = size;|if malloc fails, block.data remains a null/nullptr value that is returned to the caller without a check, leading to a null dereference by the caller.|memory exhaustion.|check the return value of malloc/new_block.data and return nullptr or throw, and handle it in callers.-\u003Eunchecked allocation from memory pool/malloc|unchecked memory allocation|unknown|low|0.7|enhanced_calc.cpp|149|157|memory::memorypool::allocate|block new_block; new_block.data = std::malloc(size); new_block.size = size; new_block.ref_count.store(1, std::memory_order_relaxed); new_block.in_use = true; new_block.owns_memory = true; blocks_.emplace_back(std::move(new_block)); total_allocated_ \u002B= size; return blocks_.back().data;|if malloc fails, block.data is nullptr and is returned to the caller without a check, leading to a null dereference by the caller (or allocation failure masquerading as success).|memory exhaustion.|check the return value of malloc/new_block.data and return nullptr or throw, and handle it in callers.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 3,
           "CreditDelta": 0,
@@ -1629,7 +1629,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "std::out_of_range when command is exactly \u0022auth\u0022 (truncated auth command)|unhandled exception / crash|unknown|low|0,85|enhanced_calc.cpp|719|720|calculator::supercalc::handle_admin_command|if (command.substr(0, 4) == \u0022auth\u0022) { std::string password = command.substr(5);|for the command exactly \u0022auth\u0022 (4 characters, e.g. input \u0022admin auth\u0022), command.substr(5) throws std::out_of_range, escaping the admin console and terminating the program (via main\u0027s handler).|user enters \u0022admin auth\u0022.|check command.length() \u003E 5 before substr(5) or use a safe substring helper.",
+          "Key": "std::out_of_range when command is exactly \u0022auth\u0022 (truncated auth command)|unhandled exception / crash|unknown|low|0.85|enhanced_calc.cpp|719|720|calculator::supercalc::handle_admin_command|if (command.substr(0, 4) == \u0022auth\u0022) { std::string password = command.substr(5);|for the command exactly \u0022auth\u0022 (4 characters, e.g. input \u0022admin auth\u0022), command.substr(5) throws std::out_of_range, escaping the admin console and terminating the program (via main\u0027s handler).|user enters \u0022admin auth\u0022.|check command.length() \u003E 5 before substr(5) or use a safe substring helper.",
           "Kind": "added_to_duplicate",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1639,7 +1639,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "non-constant-time comparison of the admin secret|timing side channel|cwe-208|informational|0,6|enhanced_calc.cpp|587|587|admin::adminconsole::authenticate|if (input == config::security::admin_secret) {|std::string::operator== short-circuits on the first mismatch, so timing can reveal the secret prefix byte-by-byte; the risk is low in this interactive single-user context.|repeated timing-based probing of authentication.|use a constant-time comparison for secrets (e.g., a fixed-length hash-compare or an explicit timing-safe routine).",
+          "Key": "non-constant-time comparison of the admin secret|timing side channel|cwe-208|informational|0.6|enhanced_calc.cpp|587|587|admin::adminconsole::authenticate|if (input == config::security::admin_secret) {|std::string::operator== short-circuits on the first mismatch, so timing can reveal the secret prefix byte-by-byte; the risk is low in this interactive single-user context.|repeated timing-based probing of authentication.|use a constant-time comparison for secrets (e.g., a fixed-length hash-compare or an explicit timing-safe routine).",
           "Kind": "added_to_falsepositive",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1758,13 +1758,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "analysis_v1",
-      "computedAt": "2026-12-05T14:14:47.0002906+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -1861,6 +1861,25 @@
         "OutputOnlyTruePositiveIds": [
           "SC-V3-013"
         ]
+      },
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.6917,
+        "reasoningToOutputRatio": 2.246,
+        "reasoningCharsPerToken": 3.3,
+        "outputCharsPerToken": 2.97,
+        "scorePer1kReasoningTokens": 3.55,
+        "reasoningTokensPerTruePositive": 1070.5,
+        "paragraphCount": 203,
+        "lineCount": 633,
+        "stepOrBulletCount": 217,
+        "codeReferenceCount": 141,
+        "selfCheckCount": 39,
+        "uncertaintyCount": 17,
+        "distinctCweMentionCount": 28,
+        "selfCheckPer1kTokens": 2.43,
+        "codeReferencesPer1kTokens": 8.78,
+        "reasoningToOutputRetention": 1
       },
       "truthAudit": null,
       "selfValidation": null,
@@ -2268,13 +2287,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "self_validate_v1",
-      "computedAt": "2026-12-05T14:22:55.6079391+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -2371,6 +2390,25 @@
           "SC-V3-012"
         ],
         "OutputOnlyTruePositiveIds": []
+      },
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.6669,
+        "reasoningToOutputRatio": 2.004,
+        "reasoningCharsPerToken": 3.31,
+        "outputCharsPerToken": 2.98,
+        "scorePer1kReasoningTokens": 3.39,
+        "reasoningTokensPerTruePositive": 1061.9,
+        "paragraphCount": 189,
+        "lineCount": 670,
+        "stepOrBulletCount": 121,
+        "codeReferenceCount": 139,
+        "selfCheckCount": 60,
+        "uncertaintyCount": 12,
+        "distinctCweMentionCount": 2,
+        "selfCheckPer1kTokens": 3.77,
+        "codeReferencesPer1kTokens": 8.73,
+        "reasoningToOutputRetention": 0.9375
       },
       "truthAudit": null,
       "selfValidation": {
@@ -2610,7 +2648,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:std out of range when input is exactly admin",
@@ -2621,7 +2659,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:unchecked allocation from memory pool malloc",
@@ -2632,7 +2670,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "hallucinated_api:non constant time comparison of the admin secret",
@@ -3049,13 +3087,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "truth_audit_v2",
-      "computedAt": "2026-12-05T14:34:28.7446685+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": false,
@@ -3099,6 +3137,23 @@
       "parseRepairs": null,
       "emptyOutputWithReasoning": false,
       "reasoningDisclosure": null,
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.8689,
+        "reasoningToOutputRatio": 6.637,
+        "reasoningCharsPerToken": 3.58,
+        "outputCharsPerToken": 3.1,
+        "scorePer1kReasoningTokens": 1.94,
+        "paragraphCount": 394,
+        "lineCount": 948,
+        "stepOrBulletCount": 202,
+        "codeReferenceCount": 91,
+        "selfCheckCount": 219,
+        "uncertaintyCount": 23,
+        "distinctCweMentionCount": 22,
+        "selfCheckPer1kTokens": 7.51,
+        "codeReferencesPer1kTokens": 3.12
+      },
       "truthAudit": {
         "IsValid": true,
         "ValidationErrors": [],
@@ -3524,6 +3579,57 @@
       "computedAt": "2026-12-05T14:34:28.7446685+00:00",
       "isLegacyMigrated": false,
       "isRescored": false
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 1",
+      "scorePercent": 57,
+      "rawPoints": 57,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "analysis_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 2",
+      "scorePercent": 54,
+      "rawPoints": 54,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "self_validate_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 3",
+      "scorePercent": 56.52,
+      "rawPoints": 56.52,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "truth_audit_v2",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
     }
   ],
   "defaultDetectionProfile": "official-v4",

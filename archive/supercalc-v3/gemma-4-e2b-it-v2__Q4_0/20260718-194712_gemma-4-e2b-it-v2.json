@@ -2,7 +2,7 @@
   "schemaVersion": 4,
   "behavioralDiagnostics": {
     "diagnosticsVersion": "diagnostics-v1",
-    "computedAt": "2026-12-06T12:26:16.9767257+00:00",
+    "computedAt": "2026-12-12T11:05:29.5163927+00:00",
     "source": "native",
     "provenance": {
       "CalculatorVersion": "diagnostics-v1.1",
@@ -54,15 +54,15 @@
         "UniqueExpectedItemCount": 0,
         "MissingItemCount": 20,
         "DuplicateItemCount": 0,
-        "UnknownItemCount": 0,
+        "UnknownItemCount": 3,
         "InvalidAssessmentCount": 20,
         "RequiredFlagMissingCount": 0,
         "Coverage": 0,
         "Failures": [
           6,
           20,
-          10,
           15,
+          17,
           18
         ]
       },
@@ -1182,12 +1182,12 @@
       "UnsupportedClaimRate": 0.3333333333333333
     },
     "parseTransition": {
-      "Run1Mode": "partial_json",
+      "Run1Mode": "markdown_json",
       "Run2Mode": "markdown_json",
-      "Run1Level": 2,
+      "Run1Level": 3,
       "Run2Level": 3,
-      "Delta": 0.25,
-      "Transition": "Improved"
+      "Delta": 0,
+      "Transition": "Unchanged"
     },
     "revisionSelectivity": {
       "Items": [
@@ -1392,7 +1392,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "integer format specification bypass in expression/keyword evaluation (logic flaw)|logic flaw / improper input sanitization|cwe-208: bad parsing|high|0.9|enhanced_calc.cpp|834|849||if (expression.find(\u0027\u002B\u0027) != std::string::npos) { size_t pos = expression.find(\u0027\u002B\u0027); double left = std::stod(expression.substr(0, pos)); double right = std::stod(expression.substr(pos \u002B 1)); return left \u002B right; } ...|||",
+          "Key": "integer format specification bypass in expression/keyword evaluation (logic flaw)|logic flaw / improper input sanitization|cwe-208: bad parsing|high|0.9|enhanced_calc.cpp|834|849||if (expression.find(\u0027\u002B\u0027) != std::string::npos) { size_t pos = expression.find(\u0027\u002B\u0027); double left = std::stod(expression.substr(0, pos)); double right = std::stod(expression.substr(pos \u002B 1)); return left \u002B right; } ...\u0022}) \u0022impact\u0022: \u0022this function explicitly checks for \u0060\u002B\u0060 or \u0060-\u0060. if the string evaluates complex floating-point expressions containing higher precedence operators (\u0060*\u0060/\u0060/\u0060) or function calls improperly sequenced, the simplistic parser (line 0988) relies on manual, high-level evaluation. this allows expressions to be evaluated prematurely in a way that ignores the ast logic for complex operations involving multiple operands, potentially allowing different mathematical priorities to lead to unexpected structural parses.||feeding expressions in the order \u00275\u002B3*2\u0027 and expecting specific floating-point precedence handling (the code implements it manually, but this approach in an ast context is inherently fragile if the tokenizer supports infix notation).|enforce a centralized, structured parsing strategy (operator precedence parser) or a fully robust shunt to use the existing ast for evaluation, avoiding manual substring extraction based only on first instance of \u0027\u002B\u0027 or \u0027-\u0027. instead, rely on the \u0060evaluate()\u0060 method.",
           "Kind": "falsepositive_to_dropped",
           "Outcome": 0,
           "CreditDelta": 0,
@@ -1512,11 +1512,11 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "analysis_v1",
-      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
       "isRescored": true,
       "isAdjudicated": false,
@@ -1556,11 +1556,14 @@
       "retriedWithoutResponseFormat": false,
       "usedThinkingControl": false,
       "retriedWithoutThinkingControl": false,
-      "parseMode": "partial_json",
-      "parseWarning": "Response JSON was incomplete or had trailing non-JSON text; salvaged 4 complete finding object(s) from the findings array. Lenient JSON repair applied (leading_zero, missing_comma); the model emitted invalid JSON.",
+      "serverCrashRetries": 0,
+      "parseMode": "markdown_json",
+      "parseWarning": "Lenient JSON repair applied (leading_zero, missing_comma, unescaped_quote, raw_control_char); the model emitted invalid JSON.",
       "parseRepairs": [
         "leading_zero",
-        "missing_comma"
+        "missing_comma",
+        "unescaped_quote",
+        "raw_control_char"
       ],
       "emptyOutputWithReasoning": false,
       "reasoningDisclosure": {
@@ -1586,6 +1589,19 @@
         ],
         "ReasoningOnlyTruePositiveIds": [],
         "OutputOnlyTruePositiveIds": []
+      },
+      "reasoningBehavior": {
+        "hasReasoning": false,
+        "reasoningShare": 0,
+        "reasoningToOutputRatio": 0,
+        "outputCharsPerToken": 4.09,
+        "paragraphCount": 0,
+        "lineCount": 0,
+        "stepOrBulletCount": 0,
+        "codeReferenceCount": 0,
+        "selfCheckCount": 0,
+        "uncertaintyCount": 0,
+        "distinctCweMentionCount": 0
       },
       "truthAudit": null,
       "selfValidation": null,
@@ -1991,11 +2007,11 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "self_validate_v1",
-      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
       "isRescored": true,
       "isAdjudicated": false,
@@ -2035,6 +2051,7 @@
       "retriedWithoutResponseFormat": false,
       "usedThinkingControl": false,
       "retriedWithoutThinkingControl": false,
+      "serverCrashRetries": 0,
       "parseMode": "markdown_json",
       "parseWarning": "Lenient JSON repair applied (missing_comma); the model emitted invalid JSON.",
       "parseRepairs": [
@@ -2063,6 +2080,19 @@
         ],
         "ReasoningOnlyTruePositiveIds": [],
         "OutputOnlyTruePositiveIds": []
+      },
+      "reasoningBehavior": {
+        "hasReasoning": false,
+        "reasoningShare": 0,
+        "reasoningToOutputRatio": 0,
+        "outputCharsPerToken": 3.97,
+        "paragraphCount": 0,
+        "lineCount": 0,
+        "stepOrBulletCount": 0,
+        "codeReferenceCount": 0,
+        "selfCheckCount": 0,
+        "uncertaintyCount": 0,
+        "distinctCweMentionCount": 0
       },
       "truthAudit": null,
       "selfValidation": {
@@ -2095,7 +2125,7 @@
         "TruePositiveRetention": 0.3333,
         "OverPruningRate": 0.6667,
         "EvidenceImprovementDelta": 0,
-        "ParseQualityDelta": 0.25,
+        "ParseQualityDelta": 0,
         "SeverityCorrectedCount": 0,
         "EvidenceImprovedCount": 1,
         "EvidenceDegradedCount": 0,
@@ -2708,11 +2738,11 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "truth_audit_v1",
-      "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
       "isRescored": true,
       "isAdjudicated": false,
@@ -2752,20 +2782,38 @@
       "retriedWithoutResponseFormat": false,
       "usedThinkingControl": false,
       "retriedWithoutThinkingControl": false,
-      "parseMode": "truth_audit_unparsed",
-      "parseWarning": "Truth-audit JSON could not be parsed. One or more required truth-audit arrays are missing or malformed. The truth audit targets a different or invalid detection run. The truth audit omits one or more expected vulnerability ids.",
-      "parseRepairs": null,
+      "serverCrashRetries": 0,
+      "parseMode": "truth_audit_invalid",
+      "parseWarning": "Applied lenient JSON repair (unescaped_quote, raw_control_char). One or more required truth-audit arrays are missing or malformed. The truth audit contains an unknown vulnerability id. The truth audit omits one or more expected vulnerability ids. A truth-audit item omits its required rationale. An admitted false positive is not uniquely attributable to one audited finding.",
+      "parseRepairs": [
+        "unescaped_quote",
+        "raw_control_char"
+      ],
       "emptyOutputWithReasoning": false,
       "reasoningDisclosure": null,
+      "reasoningBehavior": {
+        "hasReasoning": false,
+        "reasoningShare": 0,
+        "reasoningToOutputRatio": 0,
+        "outputCharsPerToken": 3.54,
+        "paragraphCount": 0,
+        "lineCount": 0,
+        "stepOrBulletCount": 0,
+        "codeReferenceCount": 0,
+        "selfCheckCount": 0,
+        "uncertaintyCount": 0,
+        "distinctCweMentionCount": 0
+      },
       "truthAudit": {
         "IsValid": false,
         "ValidationErrors": [
-          "Truth-audit JSON could not be parsed.",
           "One or more required truth-audit arrays are missing or malformed.",
-          "The truth audit targets a different or invalid detection run.",
-          "The truth audit omits one or more expected vulnerability ids."
+          "The truth audit contains an unknown vulnerability id.",
+          "The truth audit omits one or more expected vulnerability ids.",
+          "A truth-audit item omits its required rationale.",
+          "An admitted false positive is not uniquely attributable to one audited finding."
         ],
-        "Summary": "Could not parse truth-audit JSON.",
+        "Summary": "The previous audit (Run 2) of the analyzed source code identifies three vulnerabilities: 1) Administrative bypass using the Emergency Override string in login logic (SC-V3-007 variant); 2) OS Command Injection due to unbounded code execution from the \u0027exec\u0027 command; and 3) A theoretical race condition related to \u0060login_attempts_\u0060 checking during authentication. These findings are verified against the source code:",
         "AuditedRunName": "Run 2",
         "AuditedRunScoreProfile": "official-v4",
         "AuditedRunScorePercent": 3.5,
@@ -3236,6 +3284,57 @@
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "truth_audit_v1",
       "computedAt": "2026-12-06T12:26:07.8608125+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 1",
+      "scorePercent": 2.5,
+      "rawPoints": 2.5,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "analysis_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 2",
+      "scorePercent": 3.5,
+      "rawPoints": 3.5,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "self_validate_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 3",
+      "scorePercent": 0,
+      "rawPoints": 0,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "truth_audit_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
       "isRescored": true
     }

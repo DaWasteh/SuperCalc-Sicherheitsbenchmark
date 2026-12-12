@@ -8,19 +8,24 @@ public sealed partial class ResponseParser
     public const string LegacyParserVersion = "parser-v1";
     public const string ParserV2Version = "parser-v2";
     public const string ParserV3Version = "parser-v3";
+    public const string ParserV4Version = "parser-v4";
 
     /// <summary>
-    /// parser-v4 keeps every parser-v3 rule (strict-first lenient JSON repair, schema-embedded
-    /// findings, stray <c>&lt;/think&gt;</c>) and additionally reads confidences given on a 0..100
-    /// scale as percentages, normalizes decorated severities ("High (CVSS 8.1)", bare CVSS
-    /// scores), never strips ", }" / ", ]" inside JSON strings, and prefers an explicit
-    /// "Severity:" field in the text fallback. Parser identity is versioned so older scorecards
-    /// stay comparable history.
+    /// parser-v5 keeps every parser-v4 rule (strict-first lenient JSON repair, schema-embedded
+    /// findings, stray <c>&lt;/think&gt;</c>, percent confidences, decorated severities, quoted
+    /// commas) and additionally makes <see cref="LenientJsonRepair"/> container- and
+    /// grammar-aware when classifying quotes (so unescaped inner quotes before C++ punctuation
+    /// such as <c>"]</c>, <c>", arg</c>, <c>":</c>, or <c>"};</c> are repaired instead of
+    /// prematurely terminating the string), adds an outermost <c>{...}</c> recovery fallback
+    /// when an unescaped quote breaks balanced-brace scanning across prose, and makes
+    /// <c>partial_json</c> recovery salvage valid finding objects individually rather than
+    /// discarding the whole batch on one malformed entry. Parser identity is versioned so older
+    /// scorecards stay comparable history.
     /// </summary>
-    public const string CurrentParserVersion = "parser-v4";
+    public const string CurrentParserVersion = "parser-v5";
 
     /// <summary>Every parser identity that has ever been written into an archive, oldest first.</summary>
-    public static readonly IReadOnlyList<string> KnownParserVersions = [LegacyParserVersion, ParserV2Version, ParserV3Version, CurrentParserVersion];
+    public static readonly IReadOnlyList<string> KnownParserVersions = [LegacyParserVersion, ParserV2Version, ParserV3Version, ParserV4Version, CurrentParserVersion];
 
     private static readonly JsonDocumentOptions DocumentOptions = new()
     {
@@ -46,6 +51,21 @@ public sealed partial class ResponseParser
         if (bestComplete is { Quality: JsonCandidateQuality.Findings })
         {
             return ToParseResult(assistantContent, bestComplete);
+        }
+
+        // Fallback when an unescaped inner quote broke balanced-brace scanning across prose + JSON.
+        if (TrySliceOutermostObject(trimmed, out var outermostStart, out var outermostJson))
+        {
+            var outermostEvaluated = EvaluateJsonCandidate(outermostJson, outermostStart, fromFence: false, parseMode: "balanced_json");
+            if (outermostEvaluated is { Quality: JsonCandidateQuality.Findings })
+            {
+                return ToParseResult(assistantContent, outermostEvaluated);
+            }
+
+            if (bestComplete is null && outermostEvaluated is not null)
+            {
+                bestComplete = outermostEvaluated;
+            }
         }
 
         // An incidental empty [] in surrounding prose is weaker evidence than complete
@@ -611,15 +631,40 @@ public sealed partial class ResponseParser
             }
 
             var objectJson = ExtractCompleteObjectsFromArray(text, arrayStart);
-            if (objectJson.Count == 0)
+            var hasRawCandidate = TrySalvageExtractedObjects(
+                objectJson,
+                extraRepairs: [],
+                out var candidate,
+                out var parseWarning,
+                out var candidateRepairs);
+
+            // If an unescaped inner quote inside a truncated/malformed array disrupted raw
+            // object-boundary scanning, also try repairing the array slice and keep it only
+            // when it recovers strictly more valid findings.
+            var arraySliceEnd = text.LastIndexOf(']');
+            var arraySlice = arraySliceEnd > arrayStart
+                ? text[arrayStart..(arraySliceEnd + 1)]
+                : text[arrayStart..];
+            var repairedSlice = LenientJsonRepair.Repair(arraySlice);
+            if (repairedSlice.Changed)
             {
-                continue;
+                var repairedObjects = ExtractCompleteObjectsFromArray(repairedSlice.Json, 0);
+                if (TrySalvageExtractedObjects(
+                        repairedObjects,
+                        repairedSlice.Repairs,
+                        out var repairedCandidate,
+                        out var repairedWarning,
+                        out var repairedCandidateRepairs)
+                    && (!hasRawCandidate || repairedCandidate.Count > candidate.Count))
+                {
+                    hasRawCandidate = true;
+                    candidate = repairedCandidate;
+                    parseWarning = repairedWarning;
+                    candidateRepairs = repairedCandidateRepairs;
+                }
             }
 
-            var salvagedJson = "{\"findings\":[" + string.Join(',', objectJson) + "]}";
-            if (!TryParseJsonFindings(salvagedJson, out var candidate, out var parseWarning, out var validPayload, out var candidateRepairs)
-                || !validPayload
-                || candidate.Count == 0)
+            if (!hasRawCandidate || candidate.Count == 0)
             {
                 continue;
             }
@@ -646,6 +691,144 @@ public sealed partial class ResponseParser
             warning += " " + bestParseWarning;
         }
 
+        return true;
+    }
+
+    private static bool TrySalvageExtractedObjects(
+        List<string> objectJson,
+        IReadOnlyList<string> extraRepairs,
+        out List<LlmFinding> findings,
+        out string? warning,
+        out IReadOnlyList<string> repairs)
+    {
+        findings = [];
+        warning = null;
+        repairs = [];
+        if (objectJson.Count == 0)
+        {
+            return false;
+        }
+
+        var salvagedJson = "{\"findings\":[" + string.Join(',', objectJson) + "]}";
+        if (TryParseJsonFindings(salvagedJson, out var batchFindings, out var batchWarning, out var validPayload, out var batchRepairs)
+            && validPayload
+            && batchFindings.Count > 0)
+        {
+            findings = batchFindings;
+            repairs = MergeRepairs(extraRepairs, batchRepairs);
+            var warnings = new List<string>();
+            if (extraRepairs.Count > 0 && batchRepairs.Count == 0)
+            {
+                warnings.Add(DescribeRepairs(repairs));
+            }
+
+            if (!string.IsNullOrWhiteSpace(batchWarning))
+            {
+                warnings.Add(batchWarning);
+            }
+
+            warning = FormatWarnings(warnings);
+            return true;
+        }
+
+        // Batch parse failed (e.g. one severely corrupted item inside an otherwise valid
+        // findings array). Salvage each complete finding object independently instead of
+        // collapsing the entire response to text_fallback.
+        var perObjectFindings = new List<LlmFinding>();
+        var mergedRepairs = new List<string>(extraRepairs);
+        var skipped = 0;
+
+        foreach (var item in objectJson)
+        {
+            if (TryParseJsonFindings(item, out var itemFindings, out _, out var itemValid, out var itemRepairs)
+                && itemValid
+                && itemFindings.Count > 0)
+            {
+                perObjectFindings.AddRange(itemFindings);
+                foreach (var repair in itemRepairs)
+                {
+                    if (!mergedRepairs.Contains(repair, StringComparer.Ordinal))
+                    {
+                        mergedRepairs.Add(repair);
+                    }
+                }
+            }
+            else
+            {
+                skipped++;
+            }
+        }
+
+        if (perObjectFindings.Count == 0)
+        {
+            return false;
+        }
+
+        findings = perObjectFindings;
+        repairs = mergedRepairs;
+        var perObjectWarnings = new List<string>();
+        if (mergedRepairs.Count > 0)
+        {
+            perObjectWarnings.Add(DescribeRepairs(mergedRepairs));
+        }
+
+        if (skipped > 0)
+        {
+            perObjectWarnings.Add($"Skipped {skipped} malformed finding object(s) during partial recovery.");
+        }
+
+        warning = FormatWarnings(perObjectWarnings);
+        return true;
+    }
+
+    private static IReadOnlyList<string> MergeRepairs(IReadOnlyList<string> first, IReadOnlyList<string> second)
+    {
+        if (first.Count == 0)
+        {
+            return second;
+        }
+
+        if (second.Count == 0)
+        {
+            return first;
+        }
+
+        var merged = new List<string>(first);
+        foreach (var item in second)
+        {
+            if (!merged.Contains(item, StringComparer.Ordinal))
+            {
+                merged.Add(item);
+            }
+        }
+
+        return merged;
+    }
+
+    private static bool TrySliceOutermostObject(string text, out int start, out string slice)
+    {
+        start = -1;
+        slice = string.Empty;
+        var first = text.IndexOf('{');
+        var last = text.LastIndexOf('}');
+        if (first < 0 || last <= first)
+        {
+            return false;
+        }
+
+        // Skip if the entire string is already { ... } (direct candidate already evaluated it).
+        if (first == 0 && last == text.Length - 1)
+        {
+            return false;
+        }
+
+        if (!CouldBeRecoveryFindingsPayload(text, first, last + 1))
+        {
+            return false;
+        }
+
+        start = first;
+        slice = text[first..(last + 1)];
         return true;
     }
 

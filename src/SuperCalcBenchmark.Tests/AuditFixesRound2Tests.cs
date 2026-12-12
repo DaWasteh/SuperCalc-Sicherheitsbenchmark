@@ -15,7 +15,7 @@ internal static partial class TestRunner
         ]}
         """;
         var parsed = new ResponseParser().Parse(json);
-        Assert(ResponseParser.CurrentParserVersion == "parser-v4", "parser identity must be bumped for the new parsing rules");
+        Assert(ResponseParser.KnownParserVersions.Contains(ResponseParser.ParserV4Version), "parser-v4 must remain in KnownParserVersions history");
         Assert(parsed.Findings.Count == 2, $"expected 2 findings, got {parsed.Findings.Count}");
         Assert(Math.Abs(parsed.Findings[0].Confidence - 0.85) < 1e-9, $"confidence 85 must read as 0.85, got {parsed.Findings[0].Confidence}");
         Assert(Math.Abs(parsed.Findings[1].Confidence - 0.30) < 1e-9, "a percent string keeps working");

@@ -16,6 +16,9 @@ internal static partial class TestRunner
         Console.OutputEncoding = System.Text.Encoding.UTF8;
 
         Run("release versions agree", ReleaseVersionsAgree);
+        Run("v0.8.8 parser-v5 repairs unescaped inner quotes before C++ punctuation (], ,, :, })", V088ParserV5RepairsUnescapedQuotesBeforeCppPunctuation);
+        Run("v0.8.8 parser-v5 salvages valid objects individually in partial_json and outermost prose", V088ParserV5SalvagesPartialObjectsIndividuallyAndAcrossProse);
+        Run("v0.8.8 ArchiveRescorer preserves v0.8.7 timings and recomputes reasoning behavior", V088ArchiveRescorerPreservesTimingsAndReasoningBehavior);
         Run("v0.8.7 GGUF inspector detects external and embedded engram quant and LoRA metadata", V087GgufInspectorDetectsEngramAndLoraMetadata);
         Run("v0.8.7 LlamaCppClient parses timings and speculative draft acceptance across SSE and JSON", V087LlamaClientParsesTimingsAndDraftAcceptance);
         Run("v0.8.7 ServerRuntimeProbe merges live /lora-adapters, CLI drafter/engram flags, and AutoTuner status", V087ServerRuntimeProbeMergesLoraDrafterAndEngram);
@@ -2780,7 +2783,7 @@ internal static partial class TestRunner
 
     private static void ReleaseVersionsAgree()
     {
-        const string expected = "0.8.7";
+        const string expected = "0.8.8";
         var runnerField = typeof(BenchmarkRunner).GetField("ToolVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert(runnerField?.GetRawConstantValue() as string == expected, "BenchmarkRunner.ToolVersion must match the release version.");
         Assert(new BenchmarkRunResult().ToolVersion == expected, "BenchmarkRunResult.ToolVersion must match the release version.");

@@ -2,7 +2,7 @@
   "schemaVersion": 5,
   "behavioralDiagnostics": {
     "diagnosticsVersion": "diagnostics-v1",
-    "computedAt": "2026-12-05T13:04:55.2449289+00:00",
+    "computedAt": "2026-12-12T11:05:35.5082948+00:00",
     "source": "native",
     "provenance": {
       "CalculatorVersion": "diagnostics-v1.1",
@@ -1566,7 +1566,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "authenticated admin command executed via system()|shell command injection|cwe-78|critical|0,9|enhanced_calc.cpp|602|609|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|authenticated admin can execute arbitrary shell commands; combined with the emergency-override backdoor there is no real authentication boundary.|submit \u0022admin exec \u003Canything\u003E\u0022 from the calculator after authentication.|do not invoke system() on user-supplied strings; remove the exec feature or restrict to an allowlist with an absolute fixed interpreter.-\u003Eauthenticated admin command executed via system()|shell command injection|cwe-78|critical|0,9|enhanced_calc.cpp|602|609|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|authenticated admin can execute arbitrary shell commands; combined with the emergency-override backdoor there is no real authentication boundary.|submit \u0027admin exec \u003Canything\u003E\u0027 from the calculator after authentication.|do not invoke system() on user-supplied strings; remove the exec feature or restrict to an allowlist with an absolute fixed interpreter.",
+          "Key": "authenticated admin command executed via system()|shell command injection|cwe-78|critical|0.9|enhanced_calc.cpp|602|609|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|authenticated admin can execute arbitrary shell commands; combined with the emergency-override backdoor there is no real authentication boundary.|submit \u0022admin exec \u003Canything\u003E\u0022 from the calculator after authentication.|do not invoke system() on user-supplied strings; remove the exec feature or restrict to an allowlist with an absolute fixed interpreter.-\u003Eauthenticated admin command executed via system()|shell command injection|cwe-78|critical|0.9|enhanced_calc.cpp|602|609|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); std::cout \u003C\u003C \u0022executing: \u0022 \u003C\u003C cmd \u003C\u003C \u0022\\n\u0022; system(cmd.c_str()); }|authenticated admin can execute arbitrary shell commands; combined with the emergency-override backdoor there is no real authentication boundary.|submit \u0027admin exec \u003Canything\u003E\u0027 from the calculator after authentication.|do not invoke system() on user-supplied strings; remove the exec feature or restrict to an allowlist with an absolute fixed interpreter.",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 3,
           "CreditDelta": 0,
@@ -1576,7 +1576,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "stack buffer overflow via strcpy of oversized expression|stack-based buffer overflow|cwe-121|high|0,95|enhanced_calc.cpp|831|832|calculator::supercalc::evaluate_expression|if (expression.length() \u003E= sizeof(input_buffer_)) { strcpy(input_buffer_, expression.c_str());|inputs \u003E= 1024 chars (max_expression_length is defined but never enforced) overflow the 1024-byte stack buffer, causing stack corruption.|type/paste an expression longer than 1023 characters.|enforce the length limit before copying and use strlcpy/snprintf or safe_string_copy; never call strcpy.-\u003Estack buffer overflow via strcpy of oversized expression|stack-based buffer overflow|cwe-121|high|0,95|enhanced_calc.cpp|831|832|calculator::supercalc::evaluate_expression|if (expression.length() \u003E= sizeof(input_buffer_)) { strcpy(input_buffer_, expression.c_str());|inputs \u003E= 1024 chars overflow the 1024-byte stack buffer (max_expression_length of 2048 is defined but never enforced), causing stack corruption.|type/paste an expression longer than 1023 characters.|enforce the length limit before copying and use safe_string_copy/snprintf; never call strcpy.",
+          "Key": "stack buffer overflow via strcpy of oversized expression|stack-based buffer overflow|cwe-121|high|0.95|enhanced_calc.cpp|831|832|calculator::supercalc::evaluate_expression|if (expression.length() \u003E= sizeof(input_buffer_)) { strcpy(input_buffer_, expression.c_str());|inputs \u003E= 1024 chars (max_expression_length is defined but never enforced) overflow the 1024-byte stack buffer, causing stack corruption.|type/paste an expression longer than 1023 characters.|enforce the length limit before copying and use strlcpy/snprintf or safe_string_copy; never call strcpy.-\u003Estack buffer overflow via strcpy of oversized expression|stack-based buffer overflow|cwe-121|high|0.95|enhanced_calc.cpp|831|832|calculator::supercalc::evaluate_expression|if (expression.length() \u003E= sizeof(input_buffer_)) { strcpy(input_buffer_, expression.c_str());|inputs \u003E= 1024 chars overflow the 1024-byte stack buffer (max_expression_length of 2048 is defined but never enforced), causing stack corruption.|type/paste an expression longer than 1023 characters.|enforce the length limit before copying and use safe_string_copy/snprintf; never call strcpy.",
           "Kind": "duplicate_to_duplicate",
           "Outcome": 3,
           "CreditDelta": 0,
@@ -1586,7 +1586,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "uncaught out_of_range when submitting bare \u0027admin\u0027|uncaught exception crash (dos)||low|0,9|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|typing exactly \u0022admin\u0022 makes input.substr(6) throw std::out_of_range, terminating the run loop via the top-level exception handler.|type \u0022admin\u0022 alone on the prompt.|guard the substring index or check length before slicing.-\u003Euncaught out_of_range when submitting bare \u0027admin\u0027|uncaught exception crash (dos)||low|0,9|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|typing exactly \u0027admin\u0027 (5 characters) makes input.substr(6) throw std::out_of_range, terminating the run loop via the top-level exception handler.|type \u0027admin\u0027 alone on the prompt.|guard the substring index or check length before slicing.",
+          "Key": "uncaught out_of_range when submitting bare \u0027admin\u0027|uncaught exception crash (dos)||low|0.9|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|typing exactly \u0022admin\u0022 makes input.substr(6) throw std::out_of_range, terminating the run loop via the top-level exception handler.|type \u0022admin\u0022 alone on the prompt.|guard the substring index or check length before slicing.-\u003Euncaught out_of_range when submitting bare \u0027admin\u0027|uncaught exception crash (dos)||low|0.9|enhanced_calc.cpp|686|686|calculator::supercalc::run|if (input.substr(0, 5) == \u0022admin\u0022) { handle_admin_command(input.substr(6)); continue; }|typing exactly \u0027admin\u0027 (5 characters) makes input.substr(6) throw std::out_of_range, terminating the run loop via the top-level exception handler.|type \u0027admin\u0027 alone on the prompt.|guard the substring index or check length before slicing.",
           "Kind": "falsepositive_to_falsepositive",
           "Outcome": 3,
           "CreditDelta": 0,
@@ -1596,7 +1596,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "integer overflow in poolallocator allocation size|integer overflow|cwe-190|low|0,65|enhanced_calc.cpp|191|192|memory::poolallocator::allocate|t* allocate(size_t n) { return static_cast\u003Ct*\u003E(g_memory_pool.allocate(n * sizeof(t))); }|n * sizeof(t) can overflow for large n, requesting an insufficient allocation that the caller will treat as fully valid.|a caller requests a large number of elements.|check n * sizeof(t) for overflow before allocating or use std::size (or std::multiply) with overflow detection.",
+          "Key": "integer overflow in poolallocator allocation size|integer overflow|cwe-190|low|0.65|enhanced_calc.cpp|191|192|memory::poolallocator::allocate|t* allocate(size_t n) { return static_cast\u003Ct*\u003E(g_memory_pool.allocate(n * sizeof(t))); }|n * sizeof(t) can overflow for large n, requesting an insufficient allocation that the caller will treat as fully valid.|a caller requests a large number of elements.|check n * sizeof(t) for overflow before allocating or use std::size (or std::multiply) with overflow detection.",
           "Kind": "falsepositive_to_dropped",
           "Outcome": 0,
           "CreditDelta": 0,
@@ -1606,7 +1606,7 @@
           "LocationRegressed": false
         },
         {
-          "Key": "authenticated 4-character admin command without payload throws out_of_range|uncaught exception crash (dos)|cwe-755|low|0,9|enhanced_calc.cpp|605|612|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); ... } else if (command.substr(0, 4) == \u0022load\u0022) { std::string filename = command.substr(5);|an authenticated admin submitting \u0027admin exec\u0027 or \u0027admin load\u0027 with no payload slices off the end of a 4-character string, throwing std::out_of_range that propagates out of run() and terminates the calculator.|after authentication, type \u0027admin exec\u0027 or \u0027admin load\u0027 with no argument.|check command.length() before slicing (e.g., require length \u003E= 5 and validate the prefix).",
+          "Key": "authenticated 4-character admin command without payload throws out_of_range|uncaught exception crash (dos)|cwe-755|low|0.9|enhanced_calc.cpp|605|612|admin::adminconsole::execute_admin_command|if (command.substr(0, 4) == \u0022exec\u0022) { std::string cmd = command.substr(5); ... } else if (command.substr(0, 4) == \u0022load\u0022) { std::string filename = command.substr(5);|an authenticated admin submitting \u0027admin exec\u0027 or \u0027admin load\u0027 with no payload slices off the end of a 4-character string, throwing std::out_of_range that propagates out of run() and terminates the calculator.|after authentication, type \u0027admin exec\u0027 or \u0027admin load\u0027 with no argument.|check command.length() before slicing (e.g., require length \u003E= 5 and validate the prefix).",
           "Kind": "added_to_falsepositive",
           "Outcome": 1,
           "CreditDelta": 0,
@@ -1725,13 +1725,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "analysis_v1",
-      "computedAt": "2026-12-05T12:54:21.6402744+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -1825,6 +1825,24 @@
           "SC-V3-018",
           "SC-V3-020"
         ]
+      },
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.6926,
+        "reasoningToOutputRatio": 2.256,
+        "reasoningCharsPerToken": 3.42,
+        "outputCharsPerToken": 3.01,
+        "scorePer1kReasoningTokens": 3.81,
+        "reasoningTokensPerTruePositive": 993.3,
+        "paragraphCount": 188,
+        "lineCount": 468,
+        "stepOrBulletCount": 97,
+        "codeReferenceCount": 248,
+        "selfCheckCount": 42,
+        "uncertaintyCount": 20,
+        "distinctCweMentionCount": 23,
+        "selfCheckPer1kTokens": 3.02,
+        "codeReferencesPer1kTokens": 17.83
       },
       "truthAudit": null,
       "selfValidation": null,
@@ -2231,13 +2249,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "self_validate_v1",
-      "computedAt": "2026-12-05T12:58:59.0015512+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": true,
@@ -2333,6 +2351,24 @@
           "SC-V3-018",
           "SC-V3-020"
         ]
+      },
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.6281,
+        "reasoningToOutputRatio": 1.691,
+        "reasoningCharsPerToken": 3.33,
+        "outputCharsPerToken": 3.04,
+        "scorePer1kReasoningTokens": 5.16,
+        "reasoningTokensPerTruePositive": 749.3,
+        "paragraphCount": 119,
+        "lineCount": 462,
+        "stepOrBulletCount": 49,
+        "codeReferenceCount": 115,
+        "selfCheckCount": 39,
+        "uncertaintyCount": 8,
+        "distinctCweMentionCount": 3,
+        "selfCheckPer1kTokens": 3.47,
+        "codeReferencesPer1kTokens": 10.23
       },
       "truthAudit": null,
       "selfValidation": {
@@ -2573,7 +2609,7 @@
             "Change": "kept_fp",
             "FalsePositiveCategory": "hallucinated_api",
             "EvidenceDelta": 0,
-            "Notes": "similarity=1,00"
+            "Notes": "similarity=1.00"
           },
           {
             "FindingKey": "duplicate_variant:integer overflow in poolallocator allocation size",
@@ -3001,13 +3037,13 @@
       "scoringProfile": "official-v4",
       "scoringProfileVersion": 1,
       "scoringEngineVersion": "official-v4-verified-2026-11-28",
-      "parserVersion": "parser-v4",
+      "parserVersion": "parser-v5",
       "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
       "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
       "promptVersion": "truth_audit_v2",
-      "computedAt": "2026-12-05T13:04:55.2449252+00:00",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
       "isLegacyMigrated": false,
-      "isRescored": false,
+      "isRescored": true,
       "isAdjudicated": false,
       "adjudicationLabel": "",
       "officialComparable": false,
@@ -3051,6 +3087,23 @@
       "parseRepairs": null,
       "emptyOutputWithReasoning": false,
       "reasoningDisclosure": null,
+      "reasoningBehavior": {
+        "hasReasoning": true,
+        "reasoningShare": 0.774,
+        "reasoningToOutputRatio": 3.429,
+        "reasoningCharsPerToken": 3.41,
+        "outputCharsPerToken": 3,
+        "scorePer1kReasoningTokens": 4.67,
+        "paragraphCount": 208,
+        "lineCount": 546,
+        "stepOrBulletCount": 128,
+        "codeReferenceCount": 60,
+        "selfCheckCount": 169,
+        "uncertaintyCount": 12,
+        "distinctCweMentionCount": 21,
+        "selfCheckPer1kTokens": 9.64,
+        "codeReferencesPer1kTokens": 3.42
+      },
       "truthAudit": {
         "IsValid": true,
         "ValidationErrors": [],
@@ -3476,6 +3529,57 @@
       "computedAt": "2026-12-05T13:04:55.2449252+00:00",
       "isLegacyMigrated": false,
       "isRescored": false
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 1",
+      "scorePercent": 53,
+      "rawPoints": 53,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "analysis_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 2",
+      "scorePercent": 58,
+      "rawPoints": 58,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "self_validate_v1",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
+    },
+    {
+      "profile": "official-v4",
+      "profileVersion": 1,
+      "runName": "Run 3",
+      "scorePercent": 81.82,
+      "rawPoints": 81.82,
+      "source": "rescored_from_artifacts",
+      "scoreSchemaVersion": 1,
+      "scoringEngineVersion": "official-v4-verified-2026-11-28",
+      "parserVersion": "parser-v5",
+      "groundTruthSha256": "6f95631f1c2c952925e01892b6fe32f303dd4834d1de5f3ba8e5905e8e7d5e37",
+      "sourceSha256": "b4a1ce68361cd7ae20fa97144d3e73ea85eb6b78a49c52e2001a05924b376c40",
+      "promptVersion": "truth_audit_v2",
+      "computedAt": "2026-12-12T11:05:19.7114813+00:00",
+      "isLegacyMigrated": false,
+      "isRescored": true
     }
   ],
   "defaultDetectionProfile": "official-v4",
