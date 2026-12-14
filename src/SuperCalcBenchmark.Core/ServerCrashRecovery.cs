@@ -165,9 +165,9 @@ public sealed class LocalServerLaunchSnapshot
     public string? RawCommandLine { get; init; }
     public string? WorkingDirectory { get; init; }
     public string? ParentProcessName { get; init; }
-    public Dictionary<string, string>? Environment { get; init; }
-    public string? ModelPath { get; init; }
-    public string? ServerApiKey { get; init; }
+    public Dictionary<string, string>? Environment { get; set; }
+    public string? ModelPath { get; set; }
+    public string? ServerApiKey { get; set; }
 
     public bool CanRelaunch => !string.IsNullOrWhiteSpace(ExecutablePath) && File.Exists(ExecutablePath);
 }
@@ -1154,6 +1154,13 @@ public sealed class AutoSingleRunServerCrashRecoveryHandler : IServerCrashRecove
             if (localProc is not null)
             {
                 var parentName = await Task.Run(() => ServerCrashDiagnostics.TryGetParentProcessName(localProc.ProcessId), cancellationToken).ConfigureAwait(false);
+                var parsedModelPath = runtime?.ModelPath;
+                if (string.IsNullOrWhiteSpace(parsedModelPath) && !string.IsNullOrWhiteSpace(localProc.CommandLine))
+                {
+                    var parsedArgs = ServerRuntimeProbe.ParseLlamaServerArguments(LocalProcessInspector.Tokenize(localProc.CommandLine));
+                    parsedModelPath = parsedArgs.Model;
+                }
+
                 snapshot = new LocalServerLaunchSnapshot
                 {
                     ProcessId = localProc.ProcessId,
@@ -1163,7 +1170,7 @@ public sealed class AutoSingleRunServerCrashRecoveryHandler : IServerCrashRecove
                     WorkingDirectory = string.IsNullOrWhiteSpace(localProc.ExecutablePath) ? null : Path.GetDirectoryName(localProc.ExecutablePath),
                     ParentProcessName = parentName,
                     Environment = runtime?.Environment is { Count: > 0 } ? new Dictionary<string, string>(runtime.Environment, StringComparer.OrdinalIgnoreCase) : null,
-                    ModelPath = runtime?.ModelPath,
+                    ModelPath = parsedModelPath,
                     ServerApiKey = serverApiKey
                 };
             }
@@ -1186,7 +1193,7 @@ public sealed class AutoSingleRunServerCrashRecoveryHandler : IServerCrashRecove
                     var normalizedServer = serverUrl.TrimEnd('/');
                     var statusBackend = status.BackendUrl?.TrimEnd('/');
 
-                    // Case A: AutoTuner Control API actively owns this backend URL.
+                    // Case A: AutoTuner Control API actively owns (or exposes a manual GUI launch for) this backend URL.
                     if (!string.IsNullOrWhiteSpace(statusBackend)
                         && string.Equals(statusBackend, normalizedServer, StringComparison.OrdinalIgnoreCase)
                         && !string.IsNullOrWhiteSpace(status.ActiveModel ?? status.Model?.Id))
@@ -1195,10 +1202,29 @@ public sealed class AutoSingleRunServerCrashRecoveryHandler : IServerCrashRecove
                         tunerModelId = status.ActiveModel ?? status.Model?.Id;
                         tunerRuntimeId = status.Runtime?.Id ?? status.ActiveRuntime;
                         tunerVersion ??= discovered.Version;
+                        if (string.IsNullOrWhiteSpace(serverApiKey) && !string.IsNullOrWhiteSpace(status.BackendApiKey))
+                        {
+                            serverApiKey = status.BackendApiKey;
+                        }
+
+                        if (snapshot is not null)
+                        {
+                            if (snapshot.Environment is null && status.Environment is { Count: > 0 })
+                            {
+                                snapshot.Environment = new Dictionary<string, string>(status.Environment, StringComparer.OrdinalIgnoreCase);
+                            }
+
+                            if (string.IsNullOrWhiteSpace(snapshot.ServerApiKey) && !string.IsNullOrWhiteSpace(serverApiKey))
+                            {
+                                snapshot.ServerApiKey = serverApiKey;
+                            }
+                        }
                     }
-                    // Case B: Process was launched from AutoTuner GUI (parent is AutoTuner) — try to resolve model + runtime ids.
+                    // Case B: Process was launched from AutoTuner GUI (AutoTuner or source-checkout python/pythonw) — try to resolve model + runtime ids.
                     else if (snapshot?.ParentProcessName is not null
-                             && snapshot.ParentProcessName.Contains("AutoTuner", StringComparison.OrdinalIgnoreCase)
+                             && (snapshot.ParentProcessName.Contains("AutoTuner", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(snapshot.ParentProcessName, "python", StringComparison.OrdinalIgnoreCase)
+                                 || string.Equals(snapshot.ParentProcessName, "pythonw", StringComparison.OrdinalIgnoreCase))
                              && !string.IsNullOrWhiteSpace(snapshot.ModelPath))
                     {
                         using var catalogueClient = new AutoTunerClient(discovered, timeout: TimeSpan.FromSeconds(15));

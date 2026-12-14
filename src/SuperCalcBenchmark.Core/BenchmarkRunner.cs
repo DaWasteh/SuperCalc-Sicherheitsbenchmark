@@ -4,7 +4,7 @@ namespace SuperCalcBenchmark.Core;
 
 public sealed class BenchmarkRunner
 {
-    private const string ToolVersion = "0.8.8";
+    private const string ToolVersion = "0.8.9";
 
     private readonly GroundTruthStore _groundTruthStore;
     private readonly PromptBuilder _promptBuilder;
@@ -63,6 +63,17 @@ public sealed class BenchmarkRunner
         ValidatePreflight(options, source, groundTruth);
         var assetIdentity = ResolveAssetIdentity(options);
 
+        AutoTunerStatus? discoveredStatus = null;
+        string? discoveredVersion = null;
+        if (options.ProbeRuntime && LocalProcessInspector.IsLoopback(options.ServerUrl))
+        {
+            (discoveredStatus, discoveredVersion) = await TryDiscoverMatchingAutoTunerStatusAsync(options.ServerUrl, cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(options.ServerApiKey) && !string.IsNullOrWhiteSpace(discoveredStatus?.BackendApiKey))
+            {
+                options = options.With(serverApiKey: discoveredStatus.BackendApiKey);
+            }
+        }
+
         using var initialClient = _clientFactory(options);
         progress?.Invoke("Reading server context window...");
         var serverContextSize = await initialClient.GetServerContextSizeAsync(options.ServerUrl, cancellationToken).ConfigureAwait(false);
@@ -88,9 +99,9 @@ public sealed class BenchmarkRunner
         // that will answer. Metadata only: it is archived per scorecard so backend cohorts
         // can be compared, and it never influences parsing or scoring.
         ServerRuntimeInfo? presetRuntime = options.PresetRuntime;
-        if (presetRuntime is null && options.ProbeRuntime && LocalProcessInspector.IsLoopback(options.ServerUrl))
+        if (presetRuntime is null && discoveredStatus is not null)
         {
-            presetRuntime = await TryDiscoverMatchingAutoTunerRuntimeAsync(options.ServerUrl, cancellationToken).ConfigureAwait(false);
+            presetRuntime = discoveredStatus.ToRuntimeInfo(discoveredVersion);
         }
 
         ServerRuntimeInfo? runtime = presetRuntime;
@@ -788,11 +799,13 @@ public sealed class BenchmarkRunner
             if (!string.IsNullOrWhiteSpace(recovery.UpdatedServerUrl))
             {
                 ServerUrl = recovery.UpdatedServerUrl.TrimEnd('/');
+                result.ServerUrl = ServerUrl;
             }
 
             if (!string.IsNullOrWhiteSpace(recovery.UpdatedModel))
             {
                 Model = recovery.UpdatedModel;
+                result.Model = Model;
             }
 
             if (recovery.UpdatedRuntime is not null)
@@ -1689,7 +1702,7 @@ public sealed class BenchmarkRunner
         }
     }
 
-    private static async Task<ServerRuntimeInfo?> TryDiscoverMatchingAutoTunerRuntimeAsync(
+    private static async Task<(AutoTunerStatus? Status, string? Version)> TryDiscoverMatchingAutoTunerStatusAsync(
         string serverUrl,
         CancellationToken cancellationToken)
     {
@@ -1698,7 +1711,7 @@ public sealed class BenchmarkRunner
             var discovered = AutoTunerDiscovery.Discover();
             if (discovered is null)
             {
-                return null;
+                return (null, null);
             }
 
             using var client = new AutoTunerClient(discovered, timeout: TimeSpan.FromSeconds(3));
@@ -1708,10 +1721,10 @@ public sealed class BenchmarkRunner
             if (string.IsNullOrWhiteSpace(statusBackend)
                 || !string.Equals(statusBackend, normalizedServer, StringComparison.OrdinalIgnoreCase))
             {
-                return null;
+                return (null, null);
             }
 
-            return status.ToRuntimeInfo(discovered.Version);
+            return (status, discovered.Version);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1719,7 +1732,7 @@ public sealed class BenchmarkRunner
         }
         catch
         {
-            return null;
+            return (null, null);
         }
     }
 

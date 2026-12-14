@@ -429,9 +429,11 @@ public static partial class LocalProcessInspector
     }
 
     private static string QuoteIfNeeded(string argument)
-        => argument.Contains(' ') ? "\"" + argument.Replace("\"", "\\\"") + "\"" : argument;
+        => argument.Contains(' ') || argument.Contains('"') || argument.Contains('\t')
+            ? "\"" + argument.Replace("\"", "\\\"") + "\""
+            : argument;
 
-    /// <summary>Splits a command line into arguments honoring double quotes.</summary>
+    /// <summary>Splits a command line into arguments honoring double quotes, escapes, and unquoted JSON tokens.</summary>
     public static IReadOnlyList<string> Tokenize(string? commandLine)
     {
         var result = new List<string>();
@@ -442,12 +444,31 @@ public static partial class LocalProcessInspector
 
         var current = new StringBuilder();
         var inQuotes = false;
-        foreach (var c in commandLine)
+        for (var i = 0; i < commandLine.Length; i++)
         {
+            var c = commandLine[i];
+            if (c == '\\' && i + 1 < commandLine.Length && commandLine[i + 1] == '"')
+            {
+                current.Append('"');
+                i++;
+                continue;
+            }
+
             if (c == '"')
             {
-                inQuotes = !inQuotes;
-                continue;
+                if (inQuotes)
+                {
+                    inQuotes = false;
+                    continue;
+                }
+
+                // Only enter quoted-delimiter mode at a token boundary or immediately after '='
+                // so unquoted JSON payloads like {"reasoning_effort":"high"} retain their quotes.
+                if (current.Length == 0 || current[^1] == '=')
+                {
+                    inQuotes = true;
+                    continue;
+                }
             }
 
             if (char.IsWhiteSpace(c) && !inQuotes)
@@ -480,9 +501,9 @@ public static partial class LocalProcessInspector
             return string.Empty;
         }
 
-        return SecretArgumentRegex().Replace(commandLine, "$1 <redacted>");
+        return SecretArgumentRegex().Replace(commandLine, "$1$2<redacted>");
     }
 
-    [GeneratedRegex(@"(--api-key(?:-file)?|--hf-token|--api-key=)\s*(?:""[^""]*""|\S+)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(--(?:api-key(?:-file)?|hf-token))(\s*=?\s*)(?:""(?:\\.|[^""])*""|\S+)", RegexOptions.IgnoreCase)]
     private static partial Regex SecretArgumentRegex();
 }

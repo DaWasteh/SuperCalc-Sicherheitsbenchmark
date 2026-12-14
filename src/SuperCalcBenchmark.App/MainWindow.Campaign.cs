@@ -21,6 +21,9 @@ public partial class MainWindow
     private AutoTunerConnection? _autoTunerConnection;
     private CampaignRunner? _campaignRunner;
     private bool _campaignUiInitialized;
+    private string _autoTunerPrefilledUrl = string.Empty;
+    private bool _autoTunerUrlEdited;
+    private bool _updatingAutoTunerUrl;
 
     private void EnsureCampaignUi()
     {
@@ -36,18 +39,34 @@ public partial class MainWindow
         _campaignModels.CollectionChanged += (_, _) => UpdateCampaignPlanText();
         _campaignRuntimes.CollectionChanged += (_, _) => UpdateCampaignPlanText();
         CampaignRepeatsTextBox.TextChanged += (_, _) => UpdateCampaignPlanText();
+        AutoTunerUrlTextBox.TextChanged += (_, _) =>
+        {
+            if (!_updatingAutoTunerUrl)
+            {
+                _autoTunerUrlEdited = !string.IsNullOrWhiteSpace(AutoTunerUrlTextBox.Text)
+                    && !string.Equals(AutoTunerUrlTextBox.Text.Trim(), _autoTunerPrefilledUrl, StringComparison.OrdinalIgnoreCase);
+            }
+        };
 
         var discovered = AutoTunerDiscovery.Discover();
         if (discovered is not null)
         {
+            _updatingAutoTunerUrl = true;
             AutoTunerUrlTextBox.Text = discovered.BaseUrl;
+            _autoTunerPrefilledUrl = discovered.BaseUrl;
+            _autoTunerUrlEdited = false;
+            _updatingAutoTunerUrl = false;
             AutoTunerStatusTextBlock.Text = discovered.HasToken
                 ? $"AutoTuner-Zugang gefunden ({discovered.Source}{(discovered.Version is null ? string.Empty : ", v" + discovered.Version)}). Auf „Verbinden“ klicken."
                 : $"AutoTuner-URL gefunden ({discovered.Source}), aber kein Token. Token eintragen oder Sidecar-Datei prüfen.";
         }
         else
         {
+            _updatingAutoTunerUrl = true;
             AutoTunerUrlTextBox.Text = "http://127.0.0.1:1233";
+            _autoTunerPrefilledUrl = "http://127.0.0.1:1233";
+            _autoTunerUrlEdited = false;
+            _updatingAutoTunerUrl = false;
         }
     }
 
@@ -57,10 +76,19 @@ public partial class MainWindow
         var discovered = AutoTunerDiscovery.Discover();
         var enteredUrl = string.IsNullOrWhiteSpace(AutoTunerUrlTextBox.Text) ? null : AutoTunerDiscovery.NormalizeBaseUrl(AutoTunerUrlTextBox.Text);
         var enteredToken = string.IsNullOrWhiteSpace(AutoTunerTokenBox.Password) ? null : AutoTunerTokenBox.Password.Trim();
-        var manualUrl = enteredUrl is not null && discovered is not null && string.Equals(enteredUrl, discovered.BaseUrl, StringComparison.OrdinalIgnoreCase) && enteredToken is null
+        var manualUrl = !_autoTunerUrlEdited && discovered is not null && enteredToken is null
             ? null
-            : enteredUrl;
+            : (enteredUrl is not null && discovered is not null && string.Equals(enteredUrl, discovered.BaseUrl, StringComparison.OrdinalIgnoreCase) && enteredToken is null
+                ? null
+                : enteredUrl);
         var connection = AutoTunerDiscovery.Discover(manualUrl, enteredToken);
+        if (connection is not null && !_autoTunerUrlEdited)
+        {
+            _updatingAutoTunerUrl = true;
+            AutoTunerUrlTextBox.Text = connection.BaseUrl;
+            _autoTunerPrefilledUrl = connection.BaseUrl;
+            _updatingAutoTunerUrl = false;
+        }
         if (connection is null)
         {
             AutoTunerStatusTextBlock.Text = "Keine AutoTuner-URL. Bitte URL eintragen oder die External control API im AutoTuner aktivieren.";
@@ -449,6 +477,11 @@ public partial class MainWindow
                 if (model.IndexerTopKDefault is > 0)
                 {
                     notes.Add($"QSA {model.IndexerTopKDefault}");
+                }
+
+                if (model.LoraCount is > 0)
+                {
+                    notes.Add($"{model.LoraCount} LoRAs");
                 }
 
                 if (model.Reasoning)

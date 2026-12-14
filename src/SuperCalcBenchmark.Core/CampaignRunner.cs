@@ -28,6 +28,12 @@ public sealed class CampaignItem
     /// <summary>Force a clean llama-server restart even if the same model &amp; runtime are already active.</summary>
     public bool ForceRestart { get; init; }
 
+    /// <summary>Optional live LoRA hot-swap specs applied via <c>/api/v1/lora-adapters</c> after switch without restarting.</summary>
+    public List<AutoTunerLoraAdapter>? LoraAdapters { get; init; }
+
+    /// <summary>Disable all preloaded LoRA adapters via <c>/api/v1/lora-adapters</c> after switch without restarting.</summary>
+    public bool DisableAllLoras { get; init; }
+
     public string Label => string.IsNullOrWhiteSpace(RuntimeLabel) && string.IsNullOrWhiteSpace(RuntimeId)
         ? (string.IsNullOrWhiteSpace(ModelName) ? ModelId : ModelName)
         : $"{(string.IsNullOrWhiteSpace(ModelName) ? ModelId : ModelName)} @ {RuntimeLabel ?? RuntimeId}";
@@ -275,6 +281,16 @@ public sealed class CampaignRunner
                         }
 
                         serverApiKey = status.BackendApiKey ?? serverApiKey;
+                        if (item.DisableAllLoras || item.LoraAdapters is { Count: > 0 })
+                        {
+                            await tuner.SetLoraAdaptersAsync(
+                                item.LoraAdapters,
+                                merge: false,
+                                disableAll: item.DisableAllLoras,
+                                cancellationToken: token).ConfigureAwait(false);
+                            status = await tuner.GetStatusAsync(token).ConfigureAwait(false);
+                        }
+
                         presetRuntime = status.ToRuntimeInfo(tunerVersion);
                         state.Runtime = presetRuntime;
                         progress?.Invoke($"AutoTuner ready: {modelId} on {serverUrl} ({presetRuntime.DisplayLabel}).");
@@ -411,8 +427,35 @@ public sealed class CampaignRunner
                             presetRuntime = result.Runtime;
                         }
 
+                        if (!string.IsNullOrWhiteSpace(result.ServerUrl))
+                        {
+                            serverUrl = result.ServerUrl.TrimEnd('/');
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(result.Model))
+                        {
+                            modelId = result.Model;
+                        }
+
                         if (result.ServerCrashRecovery is { Crashed: true } crashInfo)
                         {
+                            if (tuner is not null)
+                            {
+                                try
+                                {
+                                    var refreshedStatus = await tuner.GetStatusAsync(token).ConfigureAwait(false);
+                                    if (!string.IsNullOrWhiteSpace(refreshedStatus.BackendUrl)
+                                        && string.Equals(refreshedStatus.BackendUrl.TrimEnd('/'), serverUrl, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        serverApiKey = refreshedStatus.BackendApiKey ?? serverApiKey;
+                                    }
+                                }
+                                catch
+                                {
+                                    // Best effort only; repeat probe continues.
+                                }
+                            }
+
                             state.ServerCrashCount += crashInfo.CrashCount;
                             state.ServerCrashRetriesUsed += crashInfo.RetriesUsed;
                             var lastEv = crashInfo.Events.LastOrDefault();

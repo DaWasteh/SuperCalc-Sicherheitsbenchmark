@@ -16,6 +16,7 @@ internal static partial class TestRunner
         Console.OutputEncoding = System.Text.Encoding.UTF8;
 
         Run("release versions agree", ReleaseVersionsAgree);
+        Run("v0.8.9 AutoTuner LoRA hot-swap, tokenizer JSON quotes, F8_E4M3, and reasoning effort fixes", V089AutoTunerAndCommandLineFixes);
         Run("v0.8.8 parser-v5 repairs unescaped inner quotes before C++ punctuation (], ,, :, })", V088ParserV5RepairsUnescapedQuotesBeforeCppPunctuation);
         Run("v0.8.8 parser-v5 salvages valid objects individually in partial_json and outermost prose", V088ParserV5SalvagesPartialObjectsIndividuallyAndAcrossProse);
         Run("v0.8.8 ArchiveRescorer preserves v0.8.7 timings and recomputes reasoning behavior", V088ArchiveRescorerPreservesTimingsAndReasoningBehavior);
@@ -2783,10 +2784,11 @@ internal static partial class TestRunner
 
     private static void ReleaseVersionsAgree()
     {
-        const string expected = "0.8.8";
+        const string expected = "0.8.9";
         var runnerField = typeof(BenchmarkRunner).GetField("ToolVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert(runnerField?.GetRawConstantValue() as string == expected, "BenchmarkRunner.ToolVersion must match the release version.");
         Assert(new BenchmarkRunResult().ToolVersion == expected, "BenchmarkRunResult.ToolVersion must match the release version.");
+        Assert(new AppDiagnosticsLog(Path.Combine(Path.GetTempPath(), "supercalc-ver-check-" + Guid.NewGuid().ToString("N"))).AppVersion == expected, "AppDiagnosticsLog.AppVersion must match the release version.");
 
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "Directory.Build.props")))

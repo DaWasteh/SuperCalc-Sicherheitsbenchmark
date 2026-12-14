@@ -750,7 +750,12 @@ public sealed class ServerRuntimeProbe : IDisposable
             return null;
         }
 
-        return trimmed is "none" or "disabled" or "false" or "0" ? "off" : trimmed;
+        if (trimmed is "none" or "disabled" or "false" or "0")
+        {
+            return "off";
+        }
+
+        return trimmed is "extra_high" or "extra-high" or "x-high" or "very_high" ? "xhigh" : trimmed;
     }
 
     private static bool IsNumeric(string value) => double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _);

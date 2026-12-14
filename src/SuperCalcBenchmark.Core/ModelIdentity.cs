@@ -252,6 +252,8 @@ public static partial class ModelIdentity
         ["all F32"] = "F32",
         ["F16"] = "F16",
         ["BF16"] = "BF16",
+        ["F8_E4M3"] = "F8_E4M3",
+        ["FP8"] = "F8_E4M3",
         ["Q1_0"] = "Q1_0",
         ["Q1_0_G128"] = "Q1_0_G128",
         ["Q2_0"] = "Q2_0",
@@ -311,7 +313,7 @@ public static partial class ModelIdentity
         if (upper.Contains("ROCMFP4", StringComparison.Ordinal) || upper.Contains("MXFP4", StringComparison.Ordinal) || upper.Contains("NVFP4", StringComparison.Ordinal) || upper.Contains("IQ4", StringComparison.Ordinal) || upper.Contains("Q4_", StringComparison.Ordinal) || upper == "Q4") return 4;
         if (upper.Contains("IQ5", StringComparison.Ordinal) || upper.Contains("Q5_", StringComparison.Ordinal) || upper == "Q5") return 5;
         if (upper.Contains("IQ6", StringComparison.Ordinal) || upper.Contains("Q6_", StringComparison.Ordinal) || upper == "Q6") return 6;
-        if (upper.Contains("Q8", StringComparison.Ordinal) || upper.Contains("FP8", StringComparison.Ordinal)) return 8;
+        if (upper.Contains("Q8", StringComparison.Ordinal) || upper.Contains("FP8", StringComparison.Ordinal) || upper.Contains("F8_E4M3", StringComparison.Ordinal)) return 8;
         if (upper.Contains("BF16", StringComparison.Ordinal) || upper.Contains("F16", StringComparison.Ordinal) || upper.Contains("FP16", StringComparison.Ordinal)) return 16;
         if (upper.Contains("F32", StringComparison.Ordinal) || upper.Contains("FP32", StringComparison.Ordinal)) return 32;
         return null;
@@ -498,7 +500,7 @@ public static partial class ModelIdentity
         + @"|(?:TQ[12]_0|PQ[12]_0|PTQ[12]_0)[-_]head[-_](?:" + SingleQuantAtom + @")"
         + @"|(?:(?:UD|GSQ[-_]RCO|i1)[-_])?(?:" + SingleQuantAtom + @")"
         + @"|(?:MOE[-_])?MXFP4(?:[-_]MOE)?"
-        + @"|NVFP4|BF16|FP16|FP32|F16|F32";
+        + @"|NVFP4|F8_E4M3|BF16|FP16|FP32|F16|F32";
 
     [GeneratedRegex(@"(?<![A-Za-z0-9])(" + QuantPattern + @")(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
     private static partial Regex QuantRegex();
@@ -506,7 +508,7 @@ public static partial class ModelIdentity
     [GeneratedRegex(@"[-_.]?(" + QuantPattern + @")(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]
     private static partial Regex QuantStripRegex();
 
-    [GeneratedRegex(@"(?:UD[-_]|GSQ[-_]RCO[-_]|i1[-_]|NVFP4[-_])?(PTQ\d|PQ\d|TQ\d|I?Q\d|BF16|F16|F32|MXFP4|NVFP4|ROCMFP4)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"(?:UD[-_]|GSQ[-_]RCO[-_]|i1[-_]|NVFP4[-_])?(PTQ\d|PQ\d|TQ\d|I?Q\d|F8_E4M3|BF16|F16|F32|MXFP4|NVFP4|ROCMFP4)", RegexOptions.IgnoreCase)]
     private static partial Regex QuantBaseRegex();
 
     [GeneratedRegex(@"(?<![A-Za-z0-9])gsq[-_]rco(?![A-Za-z0-9])", RegexOptions.IgnoreCase)]

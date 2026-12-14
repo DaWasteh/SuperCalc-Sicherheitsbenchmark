@@ -408,4 +408,105 @@ internal static partial class TestRunner
             offset += 64;
         }
     }
+
+    private static void V089AutoTunerAndCommandLineFixes()
+    {
+        // 1. Unquoted and quoted/escaped JSON in --chat-template-kwargs must survive Tokenize intact.
+        var unquotedArgs = LocalProcessInspector.Tokenize(
+            "llama-server.exe -m I:\\models\\Qwen4.gguf --chat-template-kwargs {\"reasoning_effort\":\"high\"} --hf-token=hf_secret123 --api-key-file=\"C:\\k\\key file.txt\"");
+        var unquotedParsed = ServerRuntimeProbe.ParseLlamaServerArguments(unquotedArgs);
+        Assert(unquotedParsed.ReasoningEffort == "high", $"Unquoted JSON kwargs failed: {unquotedParsed.ChatTemplateKwargs}");
+
+        var quotedArgs = LocalProcessInspector.Tokenize(
+            "llama-server.exe -m I:\\models\\Qwen4.gguf --chat-template-kwargs \"{\\\"reasoning_effort\\\": \\\"medium\\\"}\"");
+        var quotedParsed = ServerRuntimeProbe.ParseLlamaServerArguments(quotedArgs);
+        Assert(quotedParsed.ReasoningEffort == "medium", $"Quoted JSON kwargs failed: {quotedParsed.ChatTemplateKwargs}");
+
+        var redacted = LocalProcessInspector.Redact("llama-server.exe --hf-token=hf_secret --api-key-file=\"C:\\a b\\key.txt\" --api-key abc");
+        Assert(!redacted.Contains("hf_secret", StringComparison.Ordinal) && redacted.Contains("--hf-token=<redacted>", StringComparison.Ordinal)
+               && !redacted.Contains("key.txt", StringComparison.Ordinal) && redacted.Contains("--api-key-file=<redacted>", StringComparison.Ordinal)
+               && !redacted.Contains("abc", StringComparison.Ordinal) && redacted.Contains("--api-key <redacted>", StringComparison.Ordinal),
+            $"Secret redaction mismatch: {redacted}");
+
+        // 2. F8_E4M3 quantization and ftype normalization.
+        Assert(ModelIdentity.NormalizeServerFtype("F8_E4M3") == "F8_E4M3", "F8_E4M3 ftype should normalize cleanly.");
+        Assert(ModelIdentity.EstimateQuantBits("F8_E4M3") == 8, "F8_E4M3 should estimate 8 bpw.");
+        var fp8Id = ModelIdentity.Parse("Qwen4-35B-A3B-F8_E4M3.gguf");
+        Assert(fp8Id.Quant == "F8_E4M3", $"Expected F8_E4M3 quant, got {fp8Id.Quant}");
+
+        // 3. Reasoning effort supports max and normalizes extra_high -> xhigh consistently.
+        Assert(ServerRuntimeProbe.NormalizeRequestedEffort("extra_high") == "xhigh", "extra_high must normalize to xhigh");
+        Assert(ServerRuntimeProbe.NormalizeRequestedEffort("max") == "max", "max effort must be preserved");
+        var maxRequestJson = LlamaCppClient.BuildChatRequestJsonForDiagnostics("qwen4", "sys", "usr", new BenchmarkOptions { Model = "qwen4", ReasoningEffort = "max" });
+        Assert(maxRequestJson.Contains("\"reasoning_effort\": \"max\"", StringComparison.Ordinal), $"Expected reasoning_effort=max in {maxRequestJson}");
+        var extraRequestJson = LlamaCppClient.BuildChatRequestJsonForDiagnostics("qwen4", "sys", "usr", new BenchmarkOptions { Model = "qwen4", ReasoningEffort = "extra_high" });
+        Assert(extraRequestJson.Contains("\"reasoning_effort\": \"xhigh\"", StringComparison.Ordinal), $"Expected reasoning_effort=xhigh in {extraRequestJson}");
+
+        // 4. AutoTunerClient /api/v1/lora-adapters, manual_server_protected tolerance, WaitUntilReadyAsync fast-fail on idle.
+        var postCalls = new List<string>();
+        using var handler = new StaticHttpHandler(req =>
+        {
+            var path = req.RequestUri?.AbsolutePath ?? "";
+            if (path == "/api/v1/lora-adapters" && req.Method == HttpMethod.Get)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"model_id\":\"qwen4\",\"backend_url\":\"http://127.0.0.1:1234\",\"adapters\":[{\"id\":0,\"filename\":\"a.gguf\",\"scale\":0.0,\"active\":false}],\"count\":1,\"active_count\":0}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (path == "/api/v1/lora-adapters" && req.Method == HttpMethod.Post)
+            {
+                postCalls.Add(req.Content?.ReadAsStringAsync().GetAwaiter().GetResult() ?? "");
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"model_id\":\"qwen4\",\"backend_url\":\"http://127.0.0.1:1234\",\"adapters\":[{\"id\":0,\"filename\":\"a.gguf\",\"scale\":0.8,\"active\":true}],\"count\":1,\"active_count\":1}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (path == "/api/v1/stop" && req.Method == HttpMethod.Post)
+            {
+                return new HttpResponseMessage(HttpStatusCode.Conflict)
+                {
+                    Content = new StringContent("{\"error\":{\"message\":\"Protected\",\"code\":\"manual_server_protected\"}}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (path == "/api/v1/switch" && req.Method == HttpMethod.Post)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"status\":\"loading\",\"active_model\":null,\"loading_model\":\"qwen4\",\"backend_url\":\"http://127.0.0.1:1234\"}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            if (path == "/api/v1/status")
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"status\":\"idle\",\"active_model\":null,\"loading_model\":null}", Encoding.UTF8, "application/json")
+                };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+        var conn = new AutoTunerConnection { BaseUrl = "http://127.0.0.1:1233", Token = "test-token-0123456789", Source = "manual" };
+        using var client = new AutoTunerClient(conn, handler, TimeSpan.FromSeconds(10));
+        var loras = client.GetLoraAdaptersAsync().GetAwaiter().GetResult();
+        Assert(loras.Count == 1 && loras.ActiveCount == 0, "GetLoraAdaptersAsync failed.");
+        var updatedLoras = client.SetLoraAdaptersAsync([new AutoTunerLoraAdapter { Id = 0, Scale = 0.8 }], merge: false).GetAwaiter().GetResult();
+        Assert(updatedLoras.ActiveCount == 1 && postCalls.Count == 1 && postCalls[0].Contains("\"merge\":false", StringComparison.Ordinal), "SetLoraAdaptersAsync failed.");
+        client.StopAsync().GetAwaiter().GetResult(); // manual_server_protected should not throw
+
+        var threwIdle = false;
+        try
+        {
+            client.SwitchAsync("qwen4", timeout: TimeSpan.FromSeconds(5), deadline: TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        }
+        catch (AutoTunerApiException ex) when (ex.Code == "launch_failed")
+        {
+            threwIdle = true;
+        }
+        Assert(threwIdle, "WaitUntilReadyAsync must fail fast when status returns to idle.");
+    }
 }

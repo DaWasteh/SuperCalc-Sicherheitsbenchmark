@@ -499,7 +499,7 @@ public sealed class LlamaCppClient : IDisposable
             request["chat_template_kwargs"] = new { enable_thinking = false };
         }
         else if (ServerRuntimeProbe.NormalizeRequestedEffort(options.ReasoningEffort) is { } effort
-                 && effort is "low" or "medium" or "high" or "minimal" or "xhigh")
+                 && effort is "low" or "medium" or "high" or "minimal" or "xhigh" or "max")
         {
             // Only sent when the caller explicitly requested a non-default effort level;
             // null / "default" omits the field so the model's own default is preserved.

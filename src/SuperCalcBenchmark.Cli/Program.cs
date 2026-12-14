@@ -551,6 +551,7 @@ internal static class Program
                 if (model.ContextWindow > 0) detail.Add($"ctx {model.ContextWindow}");
                 if (model.IsMoe && model.ExpertUsedCountDefault is > 0 && model.ExpertCount is > 0) detail.Add($"MoE {model.ExpertUsedCountDefault}/{model.ExpertCount}");
                 if (model.IndexerTopKDefault is > 0) detail.Add($"QSA {model.IndexerTopKDefault}");
+                if (model.LoraCount is > 0) detail.Add($"{model.LoraCount} LoRAs");
                 if (!string.IsNullOrWhiteSpace(model.DefaultRuntimeId)) detail.Add("runtime " + model.DefaultRuntimeId);
                 var state = model.Runnable ? string.Empty : $"  [not runnable: {model.UnavailableReason}]";
                 Console.WriteLine($"  {model.Id}  {model.Name}  ({string.Join(", ", detail)}){state}");
@@ -572,7 +573,7 @@ internal static class Program
         {
             var status = await client.GetStatusAsync();
             Console.WriteLine();
-            Console.WriteLine($"Status: {status.Status}, active={status.ActiveModel ?? "-"}, loading={status.LoadingModel ?? "-"}, backend_url={status.BackendUrl ?? "-"}");
+            Console.WriteLine($"Status: {status.Status}, active={status.ActiveModel ?? "-"}, loading={status.LoadingModel ?? "-"}, managed_by={status.ManagedBy ?? "-"}, backend_url={status.BackendUrl ?? "-"}");
             if (status.Runtime is not null || status.Launch is not null)
             {
                 Console.WriteLine("Runtime: " + status.ToRuntimeInfo(health.Version).Summary());
@@ -582,6 +583,28 @@ internal static class Program
             if (!string.IsNullOrWhiteSpace(mem))
             {
                 Console.WriteLine("Memory:  " + mem);
+            }
+        }
+
+        if (what is "all" or "loras")
+        {
+            try
+            {
+                var loras = await client.GetLoraAdaptersAsync();
+                Console.WriteLine();
+                Console.WriteLine($"LoRAs on {loras.ModelId ?? "-"}: {loras.ActiveCount}/{loras.Count} active");
+                foreach (var a in loras.Adapters)
+                {
+                    var active = a.Active ?? Math.Abs(a.Scale ?? 0.0) > 1e-9;
+                    Console.WriteLine($"  [{(active ? "*" : " ")}] #{a.Id?.ToString() ?? "?"} {a.FileName ?? a.Name ?? "adapter"}  scale={(a.Scale ?? 0.0):0.##}");
+                }
+            }
+            catch (AutoTunerApiException ex) when (ex.Code is "no_active_model" or "no_loras_loaded" or "lora_unsupported" or "not_found")
+            {
+                if (what == "loras")
+                {
+                    Console.WriteLine($"LoRAs: {ex.Message}");
+                }
             }
         }
 

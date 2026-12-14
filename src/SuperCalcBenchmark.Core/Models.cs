@@ -530,7 +530,7 @@ public sealed class BenchmarkRunArtifacts
 
 public sealed class BenchmarkRunResult
 {
-    public string ToolVersion { get; init; } = "0.8.8";
+    public string ToolVersion { get; init; } = "0.8.9";
     public BehavioralDiagnosticsEnvelope? BehavioralDiagnostics { get; set; }
     public string BenchmarkId { get; init; } = string.Empty;
     public string BenchmarkProfile { get; init; } = "official";
@@ -539,8 +539,8 @@ public sealed class BenchmarkRunResult
     public long DurationMs => StartedAt == default || CompletedAt == default
         ? 0
         : Math.Max(0, (long)(CompletedAt - StartedAt).TotalMilliseconds);
-    public string ServerUrl { get; init; } = string.Empty;
-    public string Model { get; init; } = string.Empty;
+    public string ServerUrl { get; set; } = string.Empty;
+    public string Model { get; set; } = string.Empty;
     public int MaxTokens { get; init; }
     public int TimeoutSeconds { get; init; }
     public int Seed { get; init; }
