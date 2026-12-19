@@ -16,6 +16,8 @@ internal static partial class TestRunner
         Console.OutputEncoding = System.Text.Encoding.UTF8;
 
         Run("release versions agree", ReleaseVersionsAgree);
+        Run("v0.9.0 per-stage execution, resume/redo, pause-aware duration, and in-place archive updates", V090StageExecutionResumeRedoAndArchiveUpdate);
+        Run("v0.9.0 ModelIdentity recognizes Unsloth UD-IQ mixed recipes and WPF stage controls exist", V090ModelIdentityRecognizesUnslothUdIqRecipesAndXamlControls);
         Run("v0.8.9 AutoTuner LoRA hot-swap, tokenizer JSON quotes, F8_E4M3, and reasoning effort fixes", V089AutoTunerAndCommandLineFixes);
         Run("v0.8.8 parser-v5 repairs unescaped inner quotes before C++ punctuation (], ,, :, })", V088ParserV5RepairsUnescapedQuotesBeforeCppPunctuation);
         Run("v0.8.8 parser-v5 salvages valid objects individually in partial_json and outermost prose", V088ParserV5SalvagesPartialObjectsIndividuallyAndAcrossProse);
@@ -2784,7 +2786,7 @@ internal static partial class TestRunner
 
     private static void ReleaseVersionsAgree()
     {
-        const string expected = "0.8.9";
+        const string expected = "0.9.0";
         var runnerField = typeof(BenchmarkRunner).GetField("ToolVersion", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         Assert(runnerField?.GetRawConstantValue() as string == expected, "BenchmarkRunner.ToolVersion must match the release version.");
         Assert(new BenchmarkRunResult().ToolVersion == expected, "BenchmarkRunResult.ToolVersion must match the release version.");

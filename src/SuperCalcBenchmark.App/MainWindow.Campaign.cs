@@ -206,7 +206,7 @@ public partial class MainWindow
         try
         {
             repeats = ParseInt(CampaignRepeatsTextBox.Text, "Runs pro Modell × Build", 1, min: 1);
-            baseOptions = BuildOptions("<campaign>").With(model: string.Empty);
+            baseOptions = BuildOptions("<campaign>").With(model: string.Empty, runRun2: true, withTruthAudit: true);
         }
         catch (Exception ex)
         {
@@ -251,6 +251,8 @@ public partial class MainWindow
         var runner = new CampaignRunner();
         _campaignRunner = runner;
         _benchmarkCancellation = new CancellationTokenSource();
+        _currentRunExpectsRun2 = true;
+        _currentRunExpectsRun3 = true;
         SetBusy(true, benchmarkRunning: true);
         SetCampaignControls(running: true);
         var streamProgress = CreateThrottledStreamProgress();
@@ -322,6 +324,7 @@ public partial class MainWindow
             SetCampaignControls(running: false);
             SetBusy(false, benchmarkRunning: false);
             StartCampaignButton.IsEnabled = _campaignModels.Count > 0;
+            await RefreshSavedRunsAsync(_lastResult?.OutputDirectory);
         }
     }
 

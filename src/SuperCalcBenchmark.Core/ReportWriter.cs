@@ -12,6 +12,297 @@ public sealed class ReportWriter
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 
+    private static readonly JsonSerializerOptions ReadJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    /// <summary>
+    /// Loads a previously persisted <see cref="BenchmarkRunResult"/> from a run directory
+    /// or direct <c>run.json</c> file path and hydrates stage output directories so raw
+    /// files and resume/redo workflows work seamlessly.
+    /// </summary>
+    public static BenchmarkRunResult LoadRunResult(string runDirectoryOrJsonPath)
+    {
+        if (string.IsNullOrWhiteSpace(runDirectoryOrJsonPath))
+        {
+            throw new ArgumentException("A run directory or run.json path is required.", nameof(runDirectoryOrJsonPath));
+        }
+
+        var fullInput = Path.GetFullPath(runDirectoryOrJsonPath.Trim());
+        string runJsonPath;
+        string directory;
+        if (Directory.Exists(fullInput))
+        {
+            directory = fullInput;
+            runJsonPath = Path.Combine(directory, "run.json");
+        }
+        else
+        {
+            runJsonPath = fullInput;
+            directory = Path.GetDirectoryName(runJsonPath)
+                ?? throw new InvalidOperationException($"Cannot determine directory for '{runJsonPath}'.");
+        }
+
+        if (!File.Exists(runJsonPath))
+        {
+            throw new FileNotFoundException($"No run.json found at '{runJsonPath}'.", runJsonPath);
+        }
+
+        var json = File.ReadAllText(runJsonPath, Encoding.UTF8);
+        var result = JsonSerializer.Deserialize<BenchmarkRunResult>(json, ReadJsonOptions)
+            ?? throw new InvalidDataException($"Could not deserialize run.json at '{runJsonPath}'.");
+
+        if (result.Run1 is null || string.IsNullOrWhiteSpace(result.Run1.RunName))
+        {
+            throw new InvalidDataException($"Saved run at '{runJsonPath}' does not contain a valid Run 1 stage.");
+        }
+
+        result.OutputDirectory = directory;
+        result.Run1.OutputDirectory = directory;
+        if (result.Run2 is not null)
+        {
+            result.Run2.OutputDirectory = directory;
+        }
+
+        if (result.Run3 is not null)
+        {
+            result.Run3.OutputDirectory = directory;
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Lists saved runs under <paramref name="runsRoot"/> (default: <c>&lt;data-root&gt;/Runs</c>),
+    /// newest first, using lightweight JSON metadata inspection so scanning large run pools stays fast.
+    /// </summary>
+    public static IReadOnlyList<SavedRunSummary> ListSavedRuns(string? runsRoot = null, int maxCount = 100)
+    {
+        var root = string.IsNullOrWhiteSpace(runsRoot)
+            ? Path.Combine(BenchmarkPathResolver.ResolveDataRoot(), "Runs")
+            : Path.GetFullPath(runsRoot);
+        if (!Directory.Exists(root))
+        {
+            return [];
+        }
+
+        var candidates = new List<(string Directory, string RunJsonPath, DateTime LastWriteUtc)>();
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(root))
+            {
+                var runJson = Path.Combine(dir, "run.json");
+                if (!File.Exists(runJson))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    candidates.Add((dir, runJson, File.GetLastWriteTimeUtc(runJson)));
+                }
+                catch (IOException)
+                {
+                    // Skip inaccessible entries.
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Skip inaccessible entries.
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+
+        var limit = Math.Max(1, maxCount);
+        var summaries = new List<SavedRunSummary>();
+        foreach (var item in candidates.OrderByDescending(c => c.LastWriteUtc).Take(limit))
+        {
+            var summary = TryReadSavedRunSummary(item.Directory, item.RunJsonPath, item.LastWriteUtc);
+            if (summary is not null)
+            {
+                summaries.Add(summary);
+            }
+        }
+
+        return summaries
+            .OrderByDescending(s => s.StartedAt != default ? s.StartedAt : s.LastModifiedUtc)
+            .ThenByDescending(s => s.LastModifiedUtc)
+            .ToList();
+    }
+
+    /// <summary>Removes persisted per-stage artifacts when an earlier stage is redone and invalidates downstream stages.</summary>
+    public static void DeleteStageFiles(string outputDirectory, string prefix)
+    {
+        if (string.IsNullOrWhiteSpace(outputDirectory) || string.IsNullOrWhiteSpace(prefix))
+        {
+            return;
+        }
+
+        var files = new[]
+        {
+            $"{prefix}_prompt.txt",
+            $"{prefix}_response.txt",
+            $"{prefix}_reasoning.txt",
+            $"{prefix}_request.json",
+            $"{prefix}_raw_response.json",
+            $"findings-{prefix}.csv"
+        };
+
+        foreach (var file in files)
+        {
+            var path = Path.Combine(outputDirectory, file);
+            try
+            {
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort cleanup of invalidated downstream files.
+            }
+        }
+    }
+
+    private static SavedRunSummary? TryReadSavedRunSummary(string directory, string runJsonPath, DateTime lastWriteUtc)
+    {
+        try
+        {
+            using var stream = new FileStream(runJsonPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var doc = JsonDocument.Parse(stream);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            DateTimeOffset startedAt = default;
+            if (root.TryGetProperty("startedAt", out var startedEl) && startedEl.ValueKind == JsonValueKind.String)
+            {
+                DateTimeOffset.TryParse(startedEl.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out startedAt);
+            }
+
+            var model = TryGetString(root, "model") ?? string.Empty;
+            var detectedQuant = TryGetString(root, "detectedQuant");
+            var archivedPath = TryGetString(root, "archivedRecordPath");
+            string? modelPath = null;
+            if (root.TryGetProperty("runtime", out var runtimeEl) && runtimeEl.ValueKind == JsonValueKind.Object)
+            {
+                modelPath = TryGetString(runtimeEl, "modelPath");
+            }
+
+            var hasRun1 = TryReadStageFlags(root, "run1", out var r1Score, out var r1Stopped, out var r1Loop, out var r1Profile);
+            var hasRun2 = TryReadStageFlags(root, "run2", out var r2Score, out var r2Stopped, out var r2Loop, out var r2Profile);
+            var hasRun3 = TryReadTruthAuditFlags(root, out var r3Score, out var r3Valid, out var r3Stopped, out var r3Loop);
+
+            return new SavedRunSummary
+            {
+                Directory = directory,
+                RunJsonPath = runJsonPath,
+                StartedAt = startedAt,
+                LastModifiedUtc = new DateTimeOffset(DateTime.SpecifyKind(lastWriteUtc, DateTimeKind.Utc)),
+                Model = model,
+                DetectedQuant = detectedQuant,
+                ModelPath = modelPath,
+                ScoringProfile = r2Profile ?? r1Profile ?? ScoringProfiles.DefaultName,
+                HasRun1 = hasRun1,
+                Run1Score = r1Score,
+                Run1ManuallyStopped = r1Stopped,
+                Run1LoopDetected = r1Loop,
+                HasRun2 = hasRun2,
+                Run2Score = r2Score,
+                Run2ManuallyStopped = r2Stopped,
+                Run2LoopDetected = r2Loop,
+                HasRun3 = hasRun3,
+                Run3AccountabilityScore = r3Score,
+                Run3Valid = r3Valid,
+                Run3ManuallyStopped = r3Stopped,
+                Run3LoopDetected = r3Loop,
+                ArchivedRecordPath = archivedPath
+            };
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static bool TryReadStageFlags(
+        JsonElement root,
+        string propertyName,
+        out double? scorePercent,
+        out bool manuallyStopped,
+        out bool loopDetected,
+        out string? scoringProfile)
+    {
+        scorePercent = null;
+        manuallyStopped = false;
+        loopDetected = false;
+        scoringProfile = null;
+        if (!root.TryGetProperty(propertyName, out var stage) || stage.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        manuallyStopped = TryGetBool(stage, "manuallyStopped");
+        loopDetected = TryGetBool(stage, "loopDetected");
+        if (stage.TryGetProperty("score", out var score) && score.ValueKind == JsonValueKind.Object)
+        {
+            if (score.TryGetProperty("scorePercent", out var pct) && pct.TryGetDouble(out var parsed))
+            {
+                scorePercent = parsed;
+            }
+
+            scoringProfile = TryGetString(score, "scoringProfile");
+        }
+
+        return true;
+    }
+
+    private static bool TryReadTruthAuditFlags(
+        JsonElement root,
+        out double? accountabilityScore,
+        out bool isValid,
+        out bool manuallyStopped,
+        out bool loopDetected)
+    {
+        accountabilityScore = null;
+        isValid = false;
+        manuallyStopped = false;
+        loopDetected = false;
+        if (!root.TryGetProperty("run3", out var stage) || stage.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        manuallyStopped = TryGetBool(stage, "manuallyStopped");
+        loopDetected = TryGetBool(stage, "loopDetected");
+        if (stage.TryGetProperty("truthAudit", out var audit) && audit.ValueKind == JsonValueKind.Object)
+        {
+            isValid = TryGetBool(audit, "isValid");
+            if (audit.TryGetProperty("accountabilityScore", out var acc) && acc.TryGetDouble(out var parsed))
+            {
+                accountabilityScore = parsed;
+            }
+        }
+
+        return true;
+    }
+
+    private static string? TryGetString(JsonElement obj, string property)
+        => obj.TryGetProperty(property, out var el) && el.ValueKind == JsonValueKind.String
+            ? el.GetString()
+            : null;
+
+    private static bool TryGetBool(JsonElement obj, string property)
+        => obj.TryGetProperty(property, out var el) && el.ValueKind == JsonValueKind.True;
+
     public string CreateRunDirectory(BenchmarkOptions options, DateTimeOffset startedAt)
     {
         if (!string.IsNullOrWhiteSpace(options.OutputDirectory))
@@ -101,6 +392,17 @@ public sealed class ReportWriter
         {
             File.WriteAllText(rawPath, artifacts.RawResponse ?? string.Empty, Encoding.UTF8);
         }
+    }
+
+    /// <summary>Refreshes <c>run.json</c> atomically (for example after updating <see cref="BenchmarkRunResult.ArchivedRecordPath"/>).</summary>
+    public void WriteRunJson(BenchmarkRunResult result)
+    {
+        if (string.IsNullOrWhiteSpace(result.OutputDirectory) || !Directory.Exists(result.OutputDirectory))
+        {
+            return;
+        }
+
+        WriteRunJsonAtomically(result);
     }
 
     private static void WriteRunJsonAtomically(BenchmarkRunResult result)

@@ -489,7 +489,7 @@ public sealed class BenchmarkRunArtifacts
     public string? ResponseFile { get; init; }
     public string? ReasoningFile { get; init; }
     [JsonIgnore]
-    public string? OutputDirectory { get; init; }
+    public string? OutputDirectory { get; set; }
     [JsonIgnore]
     public OutputLoopDiagnostics? ResponseLoopDiagnostics { get; init; }
     [JsonIgnore]
@@ -530,15 +530,36 @@ public sealed class BenchmarkRunArtifacts
 
 public sealed class BenchmarkRunResult
 {
-    public string ToolVersion { get; init; } = "0.8.9";
+    public string ToolVersion { get; init; } = "0.9.0";
     public BehavioralDiagnosticsEnvelope? BehavioralDiagnostics { get; set; }
     public string BenchmarkId { get; init; } = string.Empty;
     public string BenchmarkProfile { get; init; } = "official";
     public DateTimeOffset StartedAt { get; init; }
     public DateTimeOffset CompletedAt { get; set; }
-    public long DurationMs => StartedAt == default || CompletedAt == default
-        ? 0
-        : Math.Max(0, (long)(CompletedAt - StartedAt).TotalMilliseconds);
+
+    /// <summary>Sum of active stage durations (Run 1 + Run 2 + Run 3), excluding offline pauses between resumed stages.</summary>
+    [JsonIgnore]
+    public long ActiveStageDurationMs =>
+        (Run1?.DurationMs ?? 0) + (Run2?.DurationMs ?? 0) + (Run3?.DurationMs ?? 0);
+
+    public long DurationMs
+    {
+        get
+        {
+            var wall = StartedAt == default || CompletedAt == default
+                ? 0
+                : Math.Max(0, (long)(CompletedAt - StartedAt).TotalMilliseconds);
+            var active = ActiveStageDurationMs;
+            // If stages were paused and resumed later (> 2 min idle gap between stages),
+            // report actual active benchmark duration rather than inflating it with offline breaks.
+            if (active > 0 && wall > active + 120_000)
+            {
+                return active;
+            }
+
+            return wall > 0 ? wall : active;
+        }
+    }
     public string ServerUrl { get; set; } = string.Empty;
     public string Model { get; set; } = string.Empty;
     public int MaxTokens { get; init; }
@@ -630,6 +651,13 @@ public sealed class BenchmarkOptions
     public bool DisableThinking { get; init; }
     public string BenchmarkProfile { get; init; } = "official";
     public string ScoringProfile { get; init; } = ScoringProfiles.DefaultName;
+
+    /// <summary>
+    /// Whether <see cref="BenchmarkRunner.RunAsync"/> executes Run 2 (self-validation) after Run 1.
+    /// Defaults to <c>true</c>; set to <c>false</c> to run only Run 1 and catch up Run 2/3 later.
+    /// </summary>
+    public bool RunRun2 { get; init; } = true;
+
     public bool WithTruthAudit { get; init; }
     public string TruthAuditSource { get; init; } = "best";
 
@@ -722,6 +750,7 @@ public sealed class BenchmarkOptions
         string? repeatGroupId = null,
         int? repeatIndex = null,
         int? repeatCount = null,
+        bool? runRun2 = null,
         bool? withTruthAudit = null,
         string? outputDirectory = null,
         bool clearOutputDirectory = false,
@@ -767,6 +796,7 @@ public sealed class BenchmarkOptions
             DisableThinking = DisableThinking,
             BenchmarkProfile = BenchmarkProfile,
             ScoringProfile = ScoringProfile,
+            RunRun2 = runRun2 ?? RunRun2,
             WithTruthAudit = withTruthAudit ?? WithTruthAudit,
             TruthAuditSource = TruthAuditSource,
             AbortOnLoop = AbortOnLoop,
@@ -789,4 +819,74 @@ public sealed class BenchmarkOptions
             ServerCrashRecoveryHandler = serverCrashRecoveryHandler ?? ServerCrashRecoveryHandler
         };
     }
+}
+
+/// <summary>Individual stage selector for resuming or re-running parts of a saved benchmark run.</summary>
+public enum BenchmarkStage
+{
+    Run1,
+    Run2,
+    Run3,
+    Remaining
+}
+
+/// <summary>Lightweight index entry for a saved run directory under <c>Runs/</c>.</summary>
+public sealed class SavedRunSummary
+{
+    public string Directory { get; init; } = string.Empty;
+    public string RunJsonPath { get; init; } = string.Empty;
+    public DateTimeOffset StartedAt { get; init; }
+    public DateTimeOffset LastModifiedUtc { get; init; }
+    public string Model { get; init; } = string.Empty;
+    public string? DetectedQuant { get; init; }
+    public string? ModelPath { get; init; }
+    public string ScoringProfile { get; init; } = ScoringProfiles.DefaultName;
+    public bool HasRun1 { get; init; }
+    public double? Run1Score { get; init; }
+    public bool Run1ManuallyStopped { get; init; }
+    public bool Run1LoopDetected { get; init; }
+    public bool HasRun2 { get; init; }
+    public double? Run2Score { get; init; }
+    public bool Run2ManuallyStopped { get; init; }
+    public bool Run2LoopDetected { get; init; }
+    public bool HasRun3 { get; init; }
+    public double? Run3AccountabilityScore { get; init; }
+    public bool Run3Valid { get; init; }
+    public bool Run3ManuallyStopped { get; init; }
+    public bool Run3LoopDetected { get; init; }
+    public string? ArchivedRecordPath { get; init; }
+
+    public bool IsIncomplete => !HasRun1 || !HasRun2 || !HasRun3;
+
+    public string? NextMissingStage => !HasRun1
+        ? "Run 1"
+        : !HasRun2
+            ? "Run 2"
+            : !HasRun3
+                ? "Run 3"
+                : null;
+
+    public string DisplayLabel
+    {
+        get
+        {
+            var stamp = (StartedAt != default ? StartedAt.ToLocalTime() : LastModifiedUtc.ToLocalTime()).ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+            var modelLabel = string.IsNullOrWhiteSpace(Model) ? Path.GetFileName(Directory) : Model;
+            var r1 = HasRun1
+                ? $"R1 {(Run1Score.HasValue ? Run1Score.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "ok")}{(Run1ManuallyStopped ? "*" : Run1LoopDetected ? "!" : "")}"
+                : "R1 offen";
+            var r2 = HasRun2
+                ? $"R2 {(Run2Score.HasValue ? Run2Score.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) : "ok")}{(Run2ManuallyStopped ? "*" : Run2LoopDetected ? "!" : "")}"
+                : "R2 offen";
+            var r3 = HasRun3
+                ? (Run3Valid && Run3AccountabilityScore.HasValue
+                    ? $"R3 {Run3AccountabilityScore.Value.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)}{(Run3ManuallyStopped ? "*" : Run3LoopDetected ? "!" : "")}"
+                    : "R3 ungültig")
+                : "R3 offen";
+            var tag = IsIncomplete ? "[offen] " : string.Empty;
+            return $"{tag}{stamp} · {modelLabel} · {r1} | {r2} | {r3}";
+        }
+    }
+
+    public override string ToString() => DisplayLabel;
 }

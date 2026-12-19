@@ -37,6 +37,121 @@ public static class ArchivePoolImporter
         return CopyScorecards(sourceRoot, targetRoot, Path.GetFullPath(sourcePath));
     }
 
+    /// <summary>
+    /// Mirrors an updated scorecard into <paramref name="targetRoot"/>, replacing the existing
+    /// mirrored copy in-place (or relocating it when <paramref name="previousRelativePath"/> moved)
+    /// so resuming or redoing a stage updates the repository mirror without creating duplicates.
+    /// </summary>
+    public static ArchiveImportResult SyncScorecard(
+        string sourcePath,
+        string sourceRoot,
+        string targetRoot,
+        string? previousRelativePath = null)
+    {
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            throw new ArgumentException("Source scorecard path is required.", nameof(sourcePath));
+        }
+
+        if (string.IsNullOrWhiteSpace(sourceRoot) || string.IsNullOrWhiteSpace(targetRoot))
+        {
+            throw new ArgumentException("Source and target archive roots are required.");
+        }
+
+        sourceRoot = Path.GetFullPath(sourceRoot);
+        targetRoot = Path.GetFullPath(targetRoot);
+        var fullSource = Path.GetFullPath(sourcePath);
+        if (BenchmarkPathResolver.SamePath(sourceRoot, targetRoot) || !File.Exists(fullSource))
+        {
+            return new ArchiveImportResult();
+        }
+
+        if (!IsInside(sourceRoot, fullSource)
+            || !string.Equals(Path.GetExtension(fullSource), ".json", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Source scorecard must be a JSON file inside the source archive root.", nameof(sourcePath));
+        }
+
+        Directory.CreateDirectory(targetRoot);
+        using var importLock = TryAcquireImportLock(targetRoot, TimeSpan.FromSeconds(30));
+        if (importLock is null)
+        {
+            return new ArchiveImportResult
+            {
+                Scanned = 1,
+                Failed = 1,
+                Warnings = ["Could not acquire the shared archive import lock within 30 seconds."]
+            };
+        }
+
+        var relative = Path.GetRelativePath(sourceRoot, fullSource);
+        var targetPath = Path.GetFullPath(Path.Combine(targetRoot, relative));
+        if (!IsInside(targetRoot, targetPath))
+        {
+            return new ArchiveImportResult
+            {
+                Scanned = 1,
+                Failed = 1,
+                Warnings = [$"Skipped archive path outside target root: {relative}"]
+            };
+        }
+
+        try
+        {
+            var directory = Path.GetDirectoryName(targetPath)!;
+            Directory.CreateDirectory(directory);
+            var temp = Path.Combine(directory, $".{Path.GetFileName(targetPath)}.sync-{Guid.NewGuid():N}.tmp");
+            File.Copy(fullSource, temp, overwrite: true);
+            try
+            {
+                File.Move(temp, targetPath, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(temp))
+                {
+                    try { File.Delete(temp); } catch { }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(previousRelativePath))
+            {
+                var previousTarget = Path.GetFullPath(Path.Combine(targetRoot, previousRelativePath));
+                if (IsInside(targetRoot, previousTarget)
+                    && !BenchmarkPathResolver.SamePath(previousTarget, targetPath)
+                    && File.Exists(previousTarget))
+                {
+                    try
+                    {
+                        File.Delete(previousTarget);
+                        var prevDir = Path.GetDirectoryName(previousTarget);
+                        if (!string.IsNullOrWhiteSpace(prevDir)
+                            && Directory.Exists(prevDir)
+                            && !Directory.EnumerateFileSystemEntries(prevDir).Any())
+                        {
+                            Directory.Delete(prevDir);
+                        }
+                    }
+                    catch
+                    {
+                        // Best-effort cleanup of moved mirror path.
+                    }
+                }
+            }
+
+            return new ArchiveImportResult { Scanned = 1, Imported = 1 };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return new ArchiveImportResult
+            {
+                Scanned = 1,
+                Failed = 1,
+                Warnings = [$"Could not sync '{fullSource}': {ex.Message}"]
+            };
+        }
+    }
+
     private static ArchiveImportResult CopyScorecards(string sourceRoot, string targetRoot, string? singleSourcePath)
     {
         if (string.IsNullOrWhiteSpace(sourceRoot) || string.IsNullOrWhiteSpace(targetRoot))

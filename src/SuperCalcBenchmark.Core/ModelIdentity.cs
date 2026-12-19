@@ -118,11 +118,12 @@ public static partial class ModelIdentity
             return true;
         }
 
-        // Unsloth Dynamic (UD) mixed-quant uploads on hybrid BF16/NVFP4 architectures (e.g.
-        // Inkling-2-Mini-UD-Q8_K_XL.gguf, 330 BF16 + 40 NVFP4 tensors) carry file_type=BF16 in
-        // their GGUF header despite being an explicit UD-*_K_XL recipe.
+        // Unsloth Dynamic (UD) mixed-quant uploads on hybrid BF16/NVFP4/MoE+Engram architectures
+        // (e.g. Inkling-2-Mini-UD-Q8_K_XL.gguf or DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS.gguf) often
+        // carry file_type=BF16 or Q8_0 in their GGUF header because attention/shared/engram
+        // tensors stay at higher precision despite being an explicit UD-* mixed-quant recipe.
         if (string.Equals(quantMethod, "UD", StringComparison.OrdinalIgnoreCase)
-            && IsMixedRecipeSuffix(nameQuant)
+            && IsUnslothMixedRecipe(nameQuant)
             && serverBase is "BF16" or "F16" or "Q8" or "Q6" or "Q5" or "Q4")
         {
             return true;
@@ -145,11 +146,14 @@ public static partial class ModelIdentity
         return false;
     }
 
-    private static bool IsMixedRecipeSuffix(string quant)
+    private static bool IsUnslothMixedRecipe(string quant)
         => quant.EndsWith("_XL", StringComparison.OrdinalIgnoreCase)
            || quant.EndsWith("_XXL", StringComparison.OrdinalIgnoreCase)
            || quant.EndsWith("_L", StringComparison.OrdinalIgnoreCase)
-           || quant.EndsWith("_P", StringComparison.OrdinalIgnoreCase);
+           || quant.EndsWith("_P", StringComparison.OrdinalIgnoreCase)
+           || quant.EndsWith("_XXS", StringComparison.OrdinalIgnoreCase)
+           || quant.EndsWith("_XS", StringComparison.OrdinalIgnoreCase)
+           || quant.StartsWith("IQ", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Normalizes a quantization token that may still carry a legacy methodology prefix

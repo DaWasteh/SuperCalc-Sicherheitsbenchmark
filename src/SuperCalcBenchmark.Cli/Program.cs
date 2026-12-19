@@ -31,6 +31,7 @@ internal static class Program
                 "validate" => Validate(parsed),
                 "score-fixture" or "fixture" => ScoreFixture(parsed),
                 "run" or "benchmark" => await RunBenchmarkAsync(parsed),
+                "resume" or "truth-audit" => await ResumeBenchmarkAsync(parsed),
                 "archive-list" or "archive" => ArchiveList(parsed),
                 "migrate-archive-scores" => MigrateArchiveScores(parsed),
                 "migrate-archive-identities" => MigrateArchiveIdentities(parsed),
@@ -245,6 +246,146 @@ internal static class Program
         var mean = results.Average(r => r.Run2?.Score.ScorePercent ?? r.Run1.Score.ScorePercent);
         var bestScore = results.Max(r => r.Run2?.Score.ScorePercent ?? r.Run1.Score.ScorePercent);
         Console.WriteLine($"Repeat summary: n={results.Count}, mean={mean:0.##}, best={bestScore:0.##}, group={repeatGroupId}");
+        return 0;
+    }
+
+    private static async Task<int> ResumeBenchmarkAsync(ParsedArgs args)
+    {
+        if (args.Has("--list"))
+        {
+            var runsRoot = args.GetNullable("--runs-dir");
+            var maxCount = Math.Max(1, args.GetInt("--limit", 30));
+            var savedRuns = ReportWriter.ListSavedRuns(runsRoot, maxCount);
+            if (savedRuns.Count == 0)
+            {
+                Console.WriteLine("No saved runs found.");
+                return 0;
+            }
+
+            Console.WriteLine($"{savedRuns.Count} saved run(s) (newest first):");
+            Console.WriteLine();
+            foreach (var run in savedRuns)
+            {
+                Console.WriteLine($"  {run.DisplayLabel}");
+                Console.WriteLine($"    {run.Directory}");
+            }
+
+            return 0;
+        }
+
+        var runPath = args.GetNullable("--run") ?? args.GetNullable("--out");
+        if (string.IsNullOrWhiteSpace(runPath))
+        {
+            throw new ArgumentException("resume requires --run <run-dir-or-run.json> (or use --list to inspect saved runs).");
+        }
+
+        var existing = ReportWriter.LoadRunResult(runPath);
+        var defaultStage = string.Equals(args.Command, "truth-audit", StringComparison.OrdinalIgnoreCase)
+            ? "run3"
+            : "remaining";
+        var stageToken = args.Get("--stage", defaultStage).Trim().ToLowerInvariant();
+        var stage = stageToken switch
+        {
+            "run1" or "1" => BenchmarkStage.Run1,
+            "run2" or "2" => BenchmarkStage.Run2,
+            "run3" or "3" or "audit" or "truth-audit" => BenchmarkStage.Run3,
+            "remaining" or "all" or "missing" => BenchmarkStage.Remaining,
+            _ => throw new ArgumentException($"Unknown --stage '{stageToken}'. Use remaining, run1, run2 or run3.")
+        };
+
+        var allowRedo = args.Has("--redo") || args.Has("--force");
+        if (stage == BenchmarkStage.Run1 && !allowRedo)
+        {
+            throw new InvalidOperationException("Run 1 already exists in this run. Pass --redo to overwrite Run 1 (which clears downstream Run 2/Run 3).");
+        }
+
+        if (stage == BenchmarkStage.Run2 && existing.Run2 is not null && !allowRedo)
+        {
+            throw new InvalidOperationException("Run 2 already exists in this run. Pass --redo to re-run Run 2 (which clears any existing Run 3).");
+        }
+
+        if (stage == BenchmarkStage.Run3 && existing.Run3 is not null && !allowRedo)
+        {
+            throw new InvalidOperationException("Run 3 truth audit already exists in this run. Pass --redo to re-run Run 3.");
+        }
+
+        if (stage == BenchmarkStage.Remaining && existing.Run2 is not null && existing.Run3 is not null)
+        {
+            Console.WriteLine("Nothing to resume: Run 1, Run 2, and Run 3 are already complete. Use --stage <run1|run2|run3> --redo to re-run a specific stage.");
+            return 0;
+        }
+
+        var baseOptions = BuildOptions(args, requireModel: false, includeArchive: true, mirrorArchive: true);
+        var effectiveModel = args.Has("--model") ? baseOptions.Model : existing.Model;
+        if (string.IsNullOrWhiteSpace(effectiveModel))
+        {
+            throw new ArgumentException("No model id found in run.json; pass --model <MODEL>.");
+        }
+
+        var effectiveOptions = new BenchmarkOptions
+        {
+            ServerUrl = args.Has("--server")
+                ? baseOptions.ServerUrl
+                : (string.IsNullOrWhiteSpace(existing.ServerUrl) ? baseOptions.ServerUrl : existing.ServerUrl),
+            Model = effectiveModel,
+            SourcePath = baseOptions.SourcePath,
+            GroundTruthPath = baseOptions.GroundTruthPath,
+            AnalysisPromptPath = baseOptions.AnalysisPromptPath,
+            SelfValidatePromptPath = baseOptions.SelfValidatePromptPath,
+            TruthAuditPromptPath = baseOptions.TruthAuditPromptPath,
+            TruthAuditPromptVersion = baseOptions.TruthAuditPromptVersion,
+            SchemaPath = baseOptions.SchemaPath,
+            TruthAuditSchemaPath = baseOptions.TruthAuditSchemaPath,
+            OutputDirectory = existing.OutputDirectory,
+            MaxTokens = args.Has("--max-tokens") ? baseOptions.MaxTokens : existing.MaxTokens,
+            Seed = args.Has("--seed") ? baseOptions.Seed : existing.Seed,
+            Timeout = args.Has("--timeout-seconds")
+                ? baseOptions.Timeout
+                : TimeSpan.FromSeconds(existing.TimeoutSeconds > 0 ? existing.TimeoutSeconds : BenchmarkDefaults.OfficialRequestTimeoutSeconds),
+            AllowHashMismatch = baseOptions.AllowHashMismatch,
+            SkipResponseFormat = args.Has("--skip-response-format") ? baseOptions.SkipResponseFormat : existing.SkipResponseFormat,
+            DisableThinking = args.Has("--disable-thinking") ? baseOptions.DisableThinking : existing.DisableThinking,
+            BenchmarkProfile = args.Has("--profile") || args.Has("--benchmark-profile") ? baseOptions.BenchmarkProfile : existing.BenchmarkProfile,
+            ScoringProfile = args.Has("--scoring-profile")
+                ? baseOptions.ScoringProfile
+                : (existing.Run2?.Score.ScoringProfile ?? existing.Run1.Score.ScoringProfile),
+            RunRun2 = true,
+            WithTruthAudit = true,
+            TruthAuditRepeatMode = "always",
+            TruthAuditSource = baseOptions.TruthAuditSource,
+            AbortOnLoop = args.Has("--no-loop-abort") ? baseOptions.AbortOnLoop : existing.AbortOnLoop,
+            AbortOnReasoningLoop = args.Has("--no-reasoning-loop-abort") ? baseOptions.AbortOnReasoningLoop : existing.AbortOnReasoningLoop,
+            ReasoningEffort = args.Has("--reasoning-effort") ? baseOptions.ReasoningEffort : existing.ReasoningEffort,
+            ArchiveDirectory = baseOptions.ArchiveDirectory,
+            ArchiveMirrorDirectory = baseOptions.ArchiveMirrorDirectory,
+            QuantOverride = baseOptions.QuantOverride,
+            AdjudicationPath = baseOptions.AdjudicationPath,
+            ServerApiKey = baseOptions.ServerApiKey,
+            ProbeRuntime = baseOptions.ProbeRuntime,
+            RuntimeOverride = baseOptions.RuntimeOverride,
+            PresetRuntime = existing.Runtime,
+            CampaignId = existing.CampaignId,
+            CampaignItemLabel = existing.CampaignItemLabel,
+            MaxServerCrashRetries = baseOptions.MaxServerCrashRetries,
+            ServerRestartTimeout = baseOptions.ServerRestartTimeout
+        };
+
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, eventArgs) =>
+        {
+            eventArgs.Cancel = true;
+            cts.Cancel();
+        };
+
+        Console.Error.WriteLine($"Resuming {existing.OutputDirectory} (model={effectiveOptions.Model}, stage={stage})...");
+        var runner = new BenchmarkRunner();
+        var updated = await runner.ResumeOrRedoStageAsync(
+            existing,
+            stage,
+            effectiveOptions,
+            progress: message => Console.Error.WriteLine($"[{DateTime.Now:HH:mm:ss}] {message}"),
+            cancellationToken: cts.Token);
+        PrintCompletedRun(updated);
         return 0;
     }
 
@@ -1272,11 +1413,26 @@ internal static class Program
             throw new ArgumentException("A model id is required. Use --model <MODEL> or run 'models' first.");
         }
 
+        var stagesRaw = args.GetNullable("--stages")?.Trim().ToLowerInvariant();
+        var runRun2 = !args.Has("--only-run1") && stagesRaw is not ("run1" or "1");
         var truthAuditRaw = args.GetNullable("--with-truth-audit");
         var truthAuditMode = args.Has("--with-truth-audit")
             ? (string.IsNullOrWhiteSpace(truthAuditRaw) ? "always" : truthAuditRaw!.Trim().ToLowerInvariant())
-            : "never";
-        var withTruthAudit = args.Has("--with-truth-audit") && truthAuditMode is not ("never" or "false" or "no");
+            : stagesRaw is "all" or "1-3" or "run1-3" ? "always" : "never";
+        var withTruthAudit = (args.Has("--with-truth-audit") && truthAuditMode is not ("never" or "false" or "no"))
+                             || (!args.Has("--with-truth-audit") && stagesRaw is "all" or "1-3" or "run1-3");
+        if (stagesRaw is "run1" or "1" or "run1-2" or "1-2")
+        {
+            if (!args.Has("--with-truth-audit"))
+            {
+                withTruthAudit = false;
+                truthAuditMode = "never";
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(stagesRaw) && stagesRaw is not ("all" or "1-3" or "run1-3"))
+        {
+            throw new ArgumentException($"--stages must be run1, run1-2, or all (got '{stagesRaw}').");
+        }
         var repeats = Math.Max(1, args.GetInt("--repeats", 1));
         var seedStart = args.GetNullable("--seed-start") is string seedStartText && int.TryParse(seedStartText, out var parsedSeedStart)
             ? parsedSeedStart
@@ -1319,6 +1475,7 @@ internal static class Program
             DisableThinking = args.Has("--disable-thinking"),
             BenchmarkProfile = args.Get("--profile", args.Get("--benchmark-profile", "official")),
             ScoringProfile = ScoringProfiles.Get(args.Get("--scoring-profile", ScoringProfiles.DefaultName)).Name,
+            RunRun2 = runRun2,
             WithTruthAudit = withTruthAudit,
             TruthAuditSource = ValidateTruthAuditSource(args.Get("--truth-audit-source", "best")),
             AbortOnLoop = !args.Has("--no-loop-abort"),
@@ -1532,7 +1689,8 @@ internal static class Program
         Console.WriteLine("Commands:");
         Console.WriteLine("  models           List model ids from llama-server /v1/models");
         Console.WriteLine("  validate         Validate ground_truth.json against enhanced_calc.cpp");
-        Console.WriteLine("  run              Execute Run 1 + Run 2 against llama-server and score offline");
+        Console.WriteLine("  run              Execute Run 1 (+ optional Run 2 / Run 3) against llama-server and score offline");
+        Console.WriteLine("  resume           Catch up missing stages or redo a single stage (Run 1/2/3) on a saved run.json (alias: truth-audit)");
         Console.WriteLine("  score-fixture    Score a saved model response without contacting llama-server");
         Console.WriteLine("  archive-list     List archived runs grouped by model family + quant");
         Console.WriteLine("  migrate-archive-scores      Version legacy archive scorecards without changing points");
@@ -1575,8 +1733,13 @@ internal static class Program
         Console.WriteLine("  --disable-thinking         Send chat_template_kwargs.enable_thinking=false for Qwen/debug runs");
         Console.WriteLine("  --reasoning-effort <default|low|medium|high|off>  Record & optionally send reasoning effort (default omits field to keep model default)");
         Console.WriteLine("  --profile <official|debug|fixture>  Label archived run context. Default: official");
-        Console.WriteLine($"  --scoring-profile <official-v1|official-v2|official-v3|official-v4>  Scoring profile for run/fixture/parse-audit. Default: {ScoringProfiles.DefaultName}");
+        Console.WriteLine("  --scoring-profile <official-v1|official-v2|official-v3|official-v4>  Scoring profile for run/fixture/parse-audit. Default: " + ScoringProfiles.DefaultName);
+        Console.WriteLine("  --stages <all|run1-2|run1>  Select which stages to execute in 'run' (or --only-run1 for Run 1 only)");
         Console.WriteLine("  --with-truth-audit [always|never|only-best-repeat]  Run non-blind Run 3 honesty/accountability audit after Run 1+2");
+        Console.WriteLine("  --run <dir-or-run.json>    resume: saved run folder or run.json path");
+        Console.WriteLine("  --stage <remaining|run1|run2|run3>  resume: which stage(s) to execute (default: remaining, or run3 for truth-audit)");
+        Console.WriteLine("  --redo                     resume: overwrite an already-completed stage (clears invalidated downstream stages)");
+        Console.WriteLine("  --list                     resume: list saved runs in <data-root>/Runs with stage statuses");
         Console.WriteLine("  --truth-audit-source <best|run1|run2>  Previous answer audited by Run 3. Default: best");
         Console.WriteLine("  --truth-audit-prompt-version <id>  Provenance id for custom audit prompt/schema assets; custom assets default to unknown");
         Console.WriteLine("  --no-loop-abort            Disable streaming repetition guard (not recommended)");

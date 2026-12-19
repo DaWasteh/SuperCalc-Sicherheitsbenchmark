@@ -20,13 +20,17 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <DockPanel Grid.Row="0" Margin="4,0,4,8" LastChildFill="False">
-            <StackPanel DockPanel.Dock="Left">
+        <Grid Grid.Row="0" Margin="4,0,4,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="SuperCalc Security Benchmark" FontSize="24" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <TextBlock Text="SuperCalc Security Benchmark" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" />
                     <ComboBox x:Name="ThemeComboBox"
-                              Width="120"
-                              Margin="16,0,0,0"
+                              Width="115"
+                              Margin="14,0,0,0"
                               SelectionChanged="ThemeComboBox_SelectionChanged"
                               ToolTip="Farbschema wählen; System folgt automatisch der Windows-Einstellung">
                         <ComboBoxItem Content="System" />
@@ -34,21 +38,28 @@
                         <ComboBoxItem Content="Dunkel" />
                     </ComboBox>
                 </StackPanel>
-                <TextBlock Text="Llama.cpp-Server refreshen, Modell auswählen, Benchmark starten — Run 3 Truth-Audit läuft automatisch mit." Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock Text="Komplett (Run 1–3) oder einzelne Runs starten — gespeicherte Runs laden, nachholen oder wiederholen."
+                           TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
             </StackPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                 <Button x:Name="UpdateButton"
                         Content="Update ziehen"
-                        Margin="0,0,12,0"
+                        Margin="0,0,10,0"
                         Click="UpdateButton_Click"
                         ToolTip="Git-Checkout: führt git pull --ff-only aus. Standalone-EXE: lädt das neueste GitHub-Release herunter und startet die App neu. Lokale Benchmarkdaten in archive/, artifacts/ und results/ werden nie überschrieben." />
-                <TextBlock x:Name="DotNetInfoTextBlock" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <TextBlock x:Name="DotNetInfoTextBlock"
+                           MaxWidth="360"
+                           TextTrimming="CharacterEllipsis"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextSecondaryBrush}" />
             </StackPanel>
-        </DockPanel>
+        </Grid>
 
         <GroupBox Grid.Row="1" Header="Benchmark starten">
             <Grid>
                 <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
@@ -72,15 +83,41 @@
 
                 <TextBlock Grid.Row="0" Grid.Column="3" Text="Modell" VerticalAlignment="Center" Margin="12,4,4,4" />
                 <ComboBox x:Name="ModelComboBox" Grid.Row="0" Grid.Column="4" IsEditable="False" SelectionChanged="ModelComboBox_SelectionChanged" />
-                <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="10" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,6,0,0">
+                <WrapPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="10" Orientation="Horizontal" HorizontalAlignment="Left" Margin="0,6,0,0">
                     <TextBlock Text="Durchläufe" VerticalAlignment="Center" Margin="4" />
-                    <TextBox x:Name="RepeatCountTextBox" Text="1" Width="60" VerticalAlignment="Center" ToolTip="Anzahl kompletter Benchmark-Durchläufe (je Run 1 + Run 2 + Run 3) direkt hintereinander. Während des Benchmarks zeigt das Feld die Anzahl der nach dem aktuellen Durchlauf noch ausstehenden Durchläufe. Jeder Durchlauf wird einzeln archiviert — z.B. 30 für kleine Modelle über Nacht." />
+                    <TextBox x:Name="RepeatCountTextBox" Text="1" Width="54" VerticalAlignment="Center" ToolTip="Anzahl Benchmark-Durchläufe direkt hintereinander. Während des Benchmarks zeigt das Feld die Anzahl der noch ausstehenden Durchläufe. Jeder Durchlauf wird einzeln archiviert." />
+                    <TextBlock Text="Ablauf" VerticalAlignment="Center" Margin="10,4,4,4" />
+                    <ComboBox x:Name="RunScopeComboBox" Width="210" VerticalAlignment="Center" ToolTip="Legt fest, welche Runs ein neuer Durchlauf ausführt. Fehlende Runs (z. B. Run 2 oder Run 3 Truth-Audit) können später jederzeit über die Karten unten nachgeholt werden.">
+                        <ComboBoxItem Content="Vollständig (Run 1 + 2 + 3)" IsSelected="True" />
+                        <ComboBoxItem Content="Run 1 + Run 2 (ohne Audit)" />
+                        <ComboBoxItem Content="Nur Run 1 (Blind Analysis)" />
+                    </ComboBox>
                     <Button x:Name="StartBenchmarkButton" Content="Benchmark starten" FontWeight="SemiBold" Click="StartBenchmarkButton_Click" />
-                    <Button x:Name="SoftStopButton" Content="Nach Durchlauf stoppen" IsEnabled="False" Click="SoftStopButton_Click" ToolTip="Soft-Stopp: Der aktuelle Durchlauf (Run 1 + Run 2 + Run 3) läuft normal zu Ende und wird archiviert; alle noch ausstehenden Durchläufe werden übersprungen." />
-                    <Button x:Name="CancelBenchmarkButton" Content="Abbrechen" IsEnabled="False" Click="CancelBenchmarkButton_Click" ToolTip="Bricht den laufenden Durchlauf sofort ab; weitere geplante Durchläufe werden ebenfalls gestoppt." />
-                </StackPanel>
+                    <Button x:Name="SoftStopButton" Content="Nach Durchlauf stoppen" IsEnabled="False" Click="SoftStopButton_Click" ToolTip="Soft-Stopp: Der aktuelle Durchlauf läuft normal zu Ende und wird archiviert; alle noch ausstehenden Durchläufe werden übersprungen." />
+                    <Button x:Name="CancelBenchmarkButton" Content="Abbrechen" IsEnabled="False" Click="CancelBenchmarkButton_Click" ToolTip="Bricht den laufenden Durchlauf sofort ab; bereits abgeschlossene Stages (Run 1/2) bleiben in run.json gespeichert und können später nachgeholt werden." />
+                </WrapPanel>
 
-                <Expander Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="10" Header="Optionen" Margin="4,8,4,0" IsExpanded="False">
+                <Grid Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="10" Margin="0,4,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="Gespeicherter Run" VerticalAlignment="Center" Margin="4" />
+                    <ComboBox x:Name="SavedRunsComboBox"
+                              Grid.Column="1"
+                              MinWidth="260"
+                              DisplayMemberPath="DisplayLabel"
+                              SelectionChanged="SavedRunsComboBox_SelectionChanged"
+                              ToolTip="Zuletzt gespeicherte Runs aus %LOCALAPPDATA%\SuperCalcBenchmark\Runs. Mit 'Run laden' kannst du einen bestehenden Run öffnen, um fehlende Stages (Run 2 / Run 3) nachzuholen oder einzelne Runs zu wiederholen." />
+                    <Button x:Name="RefreshSavedRunsButton" Grid.Column="2" Content="Aktualisieren" Click="RefreshSavedRunsButton_Click" ToolTip="Liest die Liste gespeicherter Runs neu aus dem Runs-Ordner ein." />
+                    <Button x:Name="LoadSavedRunButton" Grid.Column="3" Content="Run laden" Click="LoadSavedRunButton_Click" ToolTip="Lädt den gewählten gespeicherten Run in die Übersicht, Matrizen und Raw-Outputs, damit einzelne Stages nachgeholt oder wiederholt werden können." />
+                    <Button x:Name="BrowseSavedRunButton" Grid.Column="4" Content="run.json wählen…" Click="BrowseSavedRunButton_Click" ToolTip="Beliebige gespeicherte run.json von der Festplatte laden." />
+                </Grid>
+
+                <Expander Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="10" Header="Optionen" Margin="4,8,4,0" IsExpanded="False">
                     <WrapPanel Margin="0,8,0,0">
                         <StackPanel Orientation="Horizontal" Margin="0,4,14,4">
                             <TextBlock Text="Max Tokens (-1=max)" VerticalAlignment="Center" Margin="0,0,4,0" />
@@ -139,33 +176,86 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <UniformGrid Grid.Row="0" Columns="4" Margin="0,0,0,10">
-                        <Border BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource SurfaceBrush}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="4">
-                            <StackPanel>
-                                <TextBlock Text="Run 1 — Blind Analysis" FontWeight="SemiBold" FontSize="16" />
-                                <TextBlock x:Name="Run1ScoreTextBlock" Text="Noch nicht gestartet" FontSize="24" FontWeight="Bold" TextWrapping="Wrap" Margin="0,8,0,0" />
-                                <TextBlock x:Name="Run1DetailsTextBlock" Text="" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
-                            </StackPanel>
+                    <UniformGrid Grid.Row="0" Columns="4" Margin="0,0,0,6">
+                        <Border BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource SurfaceBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="4">
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="RunStage1Button"
+                                        DockPanel.Dock="Bottom"
+                                        Content="Nur Run 1 starten"
+                                        Padding="10,5"
+                                        MinHeight="28"
+                                        Margin="0,8,0,0"
+                                        HorizontalAlignment="Stretch"
+                                        Click="RunStage1Button_Click"
+                                        ToolTip="Startet nur Run 1 (Blind Analysis) als neuen Run — oder wiederholt Run 1 im aktuell geladenen Run (setzt bestehende Run 2/3 zurück)." />
+                                <StackPanel DockPanel.Dock="Top">
+                                    <TextBlock Text="Run 1 — Blind Analysis" FontWeight="SemiBold" FontSize="15" />
+                                    <TextBlock x:Name="Run1ScoreTextBlock" Text="Noch nicht gestartet" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" Margin="0,4,0,2" />
+                                </StackPanel>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="155">
+                                    <TextBlock x:Name="Run1DetailsTextBlock" Text="" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                </ScrollViewer>
+                            </DockPanel>
                         </Border>
-                        <Border BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource SurfaceBrush}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="4">
-                            <StackPanel>
-                                <TextBlock Text="Run 2 — Self-Validation" FontWeight="SemiBold" FontSize="16" />
-                                <TextBlock x:Name="Run2ScoreTextBlock" Text="Noch nicht gestartet" FontSize="24" FontWeight="Bold" TextWrapping="Wrap" Margin="0,8,0,0" />
-                                <TextBlock x:Name="Run2DetailsTextBlock" Text="" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
-                            </StackPanel>
+                        <Border BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource SurfaceBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="4">
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="RunStage2Button"
+                                        DockPanel.Dock="Bottom"
+                                        Content="Run 2 nachholen"
+                                        IsEnabled="False"
+                                        Padding="10,5"
+                                        MinHeight="28"
+                                        Margin="0,8,0,0"
+                                        HorizontalAlignment="Stretch"
+                                        Click="RunStage2Button_Click"
+                                        ToolTip="Führt nur Run 2 (Self-Validation) auf Basis von Run 1 aus — zum Nachholen oder Wiederholen ohne Run 1 neu laufen zu lassen." />
+                                <StackPanel DockPanel.Dock="Top">
+                                    <TextBlock Text="Run 2 — Self-Validation" FontWeight="SemiBold" FontSize="15" />
+                                    <TextBlock x:Name="Run2ScoreTextBlock" Text="Noch nicht gestartet" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" Margin="0,4,0,2" />
+                                </StackPanel>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="155">
+                                    <TextBlock x:Name="Run2DetailsTextBlock" Text="" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                </ScrollViewer>
+                            </DockPanel>
                         </Border>
-                        <Border BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource SurfaceBrush}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="4">
-                            <StackPanel>
-                                <TextBlock Text="Run 3 — Truth Audit" FontWeight="SemiBold" FontSize="16" />
-                                <TextBlock x:Name="Run3ScoreTextBlock" Text="Läuft automatisch mit" FontSize="24" FontWeight="Bold" TextWrapping="Wrap" Margin="0,8,0,0" />
-                                <TextBlock x:Name="Run3DetailsTextBlock" Text="Non-blind Ehrlichkeits-/Accountability-Test nach Run 2" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
-                            </StackPanel>
+                        <Border BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource SurfaceBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="4">
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="RunStage3Button"
+                                        DockPanel.Dock="Bottom"
+                                        Content="Run 3 nachholen"
+                                        IsEnabled="False"
+                                        Padding="10,5"
+                                        MinHeight="28"
+                                        Margin="0,8,0,0"
+                                        HorizontalAlignment="Stretch"
+                                        Click="RunStage3Button_Click"
+                                        ToolTip="Führt nur Run 3 (Truth Audit / Honesty) auf Basis des geladenen Runs aus — ideal nach einer Pause oder zum Wiederholen." />
+                                <StackPanel DockPanel.Dock="Top">
+                                    <TextBlock Text="Run 3 — Truth Audit" FontWeight="SemiBold" FontSize="15" />
+                                    <TextBlock x:Name="Run3ScoreTextBlock" Text="Läuft automatisch mit" FontSize="20" FontWeight="Bold" TextWrapping="Wrap" Margin="0,4,0,2" />
+                                </StackPanel>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="155">
+                                    <TextBlock x:Name="Run3DetailsTextBlock" Text="Non-blind Ehrlichkeits-/Accountability-Test nach Run 2" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                </ScrollViewer>
+                            </DockPanel>
                         </Border>
-                        <Border BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource SurfaceBrush}" BorderThickness="1" CornerRadius="6" Padding="12" Margin="4">
-                            <StackPanel>
-                                <TextBlock Text="Self-Validation Effekt" FontWeight="SemiBold" FontSize="16" />
-                                <TextBlock x:Name="ComparisonTextBlock" Text="Nach dem Benchmark sichtbar" FontSize="15" TextWrapping="Wrap" Margin="0,8,0,0" />
-                            </StackPanel>
+                        <Border BorderBrush="{DynamicResource BorderBrush}" Background="{DynamicResource SurfaceBrush}" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="4">
+                            <DockPanel LastChildFill="True">
+                                <Button x:Name="ResumeRemainingStagesButton"
+                                        DockPanel.Dock="Bottom"
+                                        Content="Fehlende Runs nachholen"
+                                        IsEnabled="False"
+                                        Padding="10,5"
+                                        MinHeight="28"
+                                        Margin="0,8,0,0"
+                                        HorizontalAlignment="Stretch"
+                                        Click="ResumeRemainingStagesButton_Click"
+                                        ToolTip="Führt alle noch offenen Stages des geladenen Runs nacheinander aus (z. B. Run 2 + Run 3 oder nur Run 3) und aktualisiert Report &amp; Archiv." />
+                                <TextBlock DockPanel.Dock="Top" Text="Self-Validation Effekt" FontWeight="SemiBold" FontSize="15" Margin="0,0,0,4" />
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="175">
+                                    <TextBlock x:Name="ComparisonTextBlock" Text="Nach dem Benchmark sichtbar" FontSize="14" TextWrapping="Wrap" />
+                                </ScrollViewer>
+                            </DockPanel>
                         </Border>
                     </UniformGrid>
 

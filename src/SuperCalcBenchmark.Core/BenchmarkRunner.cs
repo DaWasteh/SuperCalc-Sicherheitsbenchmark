@@ -4,7 +4,7 @@ namespace SuperCalcBenchmark.Core;
 
 public sealed class BenchmarkRunner
 {
-    private const string ToolVersion = "0.8.9";
+    private const string ToolVersion = "0.9.0";
 
     private readonly GroundTruthStore _groundTruthStore;
     private readonly PromptBuilder _promptBuilder;
@@ -305,7 +305,11 @@ public sealed class BenchmarkRunner
         // matrix and raw output while Run 2 is still in flight.
         onRunCompleted?.Invoke(result.Run1);
 
-        if (string.IsNullOrWhiteSpace(run1Content.OutputContent))
+        if (!options.RunRun2)
+        {
+            AddRunNote(result, progress, "Run 2 skipped: single-stage Run 1 mode selected.");
+        }
+        else if (string.IsNullOrWhiteSpace(run1Content.OutputContent))
         {
             // Without a final Run-1 answer, Run 2 would be a second blind attempt rather than a
             // self-validation, and its score would silently become the headline.
@@ -594,7 +598,8 @@ public sealed class BenchmarkRunner
         Action<string>? progress = null,
         CancellationToken cancellationToken = default,
         Action<BenchmarkRunArtifacts>? onRunCompleted = null,
-        IProgress<ChatStreamDelta>? streamProgress = null)
+        IProgress<ChatStreamDelta>? streamProgress = null,
+        CancellationToken stageManualAbortToken = default)
     {
         ArgumentNullException.ThrowIfNull(result);
         if (string.IsNullOrWhiteSpace(options.Model))
@@ -611,24 +616,10 @@ public sealed class BenchmarkRunner
             options.TruthAuditSchemaPath);
         ValidatePreflight(options, source, groundTruth);
 
+        options = await HydrateAutoTunerApiKeyAsync(options, cancellationToken).ConfigureAwait(false);
+
         using var initialClient = _clientFactory(options);
-        var recoveryHandler = options.ServerCrashRecoveryHandler;
-        if (recoveryHandler is null && options.ProbeRuntime && options.MaxServerCrashRetries > 0)
-        {
-            try
-            {
-                recoveryHandler = await AutoSingleRunServerCrashRecoveryHandler.CaptureAsync(
-                    options.ServerUrl,
-                    options.ServerApiKey,
-                    result.Runtime,
-                    options.ServerRestartTimeout,
-                    cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                progress?.Invoke($"Server crash-recovery capture skipped ({ex.Message}).");
-            }
-        }
+        var recoveryHandler = await CaptureRecoveryHandlerAsync(options, result.Runtime, progress, cancellationToken).ConfigureAwait(false);
 
         using var crashState = new CrashRecoveryState(
             initialClient,
@@ -638,6 +629,474 @@ public sealed class BenchmarkRunner
             recoveryHandler,
             seedFromExisting: result.ServerCrashRecovery);
 
+        await ExecuteRun3StageInternalAsync(
+            result,
+            options,
+            source,
+            groundTruth,
+            groundTruthSha256,
+            truthAuditPromptVersion,
+            crashState,
+            progress,
+            onRunCompleted,
+            streamProgress,
+            cancellationToken,
+            stageManualAbortToken).ConfigureAwait(false);
+
+        result.ServerCrashRecovery = crashState.BuildSummary();
+        result.CompletedAt = DateTimeOffset.UtcNow;
+        progress?.Invoke("Writing updated truth-audit artifacts and report...");
+        _reportWriter.Write(result);
+        TryArchive(result, options, progress, updateExisting: true);
+        progress?.Invoke($"Done. Report: {Path.Combine(result.OutputDirectory, "report.md")}");
+        return result;
+    }
+
+    /// <summary>
+    /// Executes a single stage (<see cref="BenchmarkStage.Run1"/>, <see cref="BenchmarkStage.Run2"/>,
+    /// <see cref="BenchmarkStage.Run3"/>) or all remaining missing stages
+    /// (<see cref="BenchmarkStage.Remaining"/>) on a previously saved <see cref="BenchmarkRunResult"/>.
+    /// Redoing an earlier stage clears invalidated downstream stages so Run 2 / Run 3 never stay
+    /// mismatched against an overwritten parent output, and archiving updates the existing scorecard
+    /// in-place instead of creating duplicates.
+    /// </summary>
+    public async Task<BenchmarkRunResult> ResumeOrRedoStageAsync(
+        BenchmarkRunResult result,
+        BenchmarkStage stage,
+        BenchmarkOptions options,
+        Action<string>? progress = null,
+        CancellationToken cancellationToken = default,
+        Action<BenchmarkRunArtifacts>? onRunCompleted = null,
+        IProgress<ChatStreamDelta>? streamProgress = null,
+        CancellationToken run1ManualAbortToken = default,
+        CancellationToken run2ManualAbortToken = default,
+        CancellationToken run3ManualAbortToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (string.IsNullOrWhiteSpace(options.Model))
+        {
+            throw new ArgumentException("BenchmarkOptions.Model is required to resume or redo a benchmark stage.");
+        }
+
+        if (stage == BenchmarkStage.Run3)
+        {
+            return await AddTruthAuditAsync(
+                result,
+                options,
+                progress,
+                cancellationToken,
+                onRunCompleted,
+                streamProgress,
+                stageManualAbortToken: run3ManualAbortToken).ConfigureAwait(false);
+        }
+
+        if (stage == BenchmarkStage.Remaining && result.Run2 is not null && result.Run3 is not null)
+        {
+            throw new InvalidOperationException("All stages (Run 1, Run 2, and Run 3) are already present in this run.");
+        }
+
+        if (stage == BenchmarkStage.Remaining && result.Run2 is not null && result.Run3 is null)
+        {
+            return await AddTruthAuditAsync(
+                result,
+                options,
+                progress,
+                cancellationToken,
+                onRunCompleted,
+                streamProgress,
+                stageManualAbortToken: run3ManualAbortToken).ConfigureAwait(false);
+        }
+
+        var source = SourceDocument.Load(options.SourcePath);
+        var groundTruth = _groundTruthStore.Load(options.GroundTruthPath);
+        var groundTruthSha256 = GroundTruthStore.ComputeSha256(options.GroundTruthPath);
+        var scoringProfile = ScoringProfiles.Get(options.ScoringProfile);
+        var truthAuditPromptVersion = PromptVersions.ResolveTruthAudit(
+            options.TruthAuditPromptVersion,
+            options.TruthAuditPromptPath,
+            options.TruthAuditSchemaPath);
+        ValidatePreflight(options, source, groundTruth);
+        var assetIdentity = ResolveAssetIdentity(options);
+
+        options = await HydrateAutoTunerApiKeyAsync(options, cancellationToken).ConfigureAwait(false);
+
+        using var initialClient = _clientFactory(options);
+        var recoveryHandler = await CaptureRecoveryHandlerAsync(options, result.Runtime, progress, cancellationToken).ConfigureAwait(false);
+
+        using var crashState = new CrashRecoveryState(
+            initialClient,
+            _clientFactory,
+            options,
+            result.Runtime,
+            recoveryHandler,
+            seedFromExisting: result.ServerCrashRecovery);
+
+        if (stage == BenchmarkStage.Run1)
+        {
+            progress?.Invoke("Building Run 1 prompt (redo)...");
+            var run1Prompt = _promptBuilder.BuildAnalysisPrompt(source, options.AnalysisPromptPath, options.SchemaPath);
+            progress?.Invoke("Sending Run 1 blind analysis to llama-server...");
+            var (run1Completion, run1StartedAt, run1CrashRetries, run1CrashReasons) = await ExecuteStageWithCrashRecoveryAsync(
+                stageName: "Run 1",
+                stagePrefix: "run1",
+                systemPrompt: BuildSystemPrompt("Run 1 blind security analysis"),
+                userPrompt: run1Prompt,
+                options: options,
+                result: result,
+                state: crashState,
+                progress: progress,
+                streamProgress: streamProgress,
+                cancellationToken: cancellationToken,
+                stageManualAbortToken: run1ManualAbortToken,
+                useStreamSink: !string.IsNullOrWhiteSpace(result.OutputDirectory)).ConfigureAwait(false);
+
+            RecordCompletionNotes(result, "Run 1", run1Completion, progress);
+            progress?.Invoke("Parsing and scoring Run 1...");
+            var run1Content = SplitThinkingContent(run1Completion.AssistantContent, run1Completion.ReasoningContent);
+            var run1Tokens = await CountCompletionTokensAsync(crashState.Client, crashState.ServerUrl, crashState.Model, run1Content, run1Completion, cancellationToken).ConfigureAwait(false);
+            var run1Parse = _responseParser.Parse(run1Content.OutputContent);
+            var run1Score = _scoringEngine.Score(
+                "Run 1",
+                run1Parse.Findings,
+                groundTruth,
+                source,
+                profile: scoringProfile,
+                context: new ScoreComputationContext
+                {
+                    GroundTruthSha256 = groundTruthSha256,
+                    SourceSha256 = source.Sha256,
+                    PromptVersion = assetIdentity.AnalysisPromptVersion
+                });
+            run1Score = ApplyAdjudicationIfConfigured(run1Score, options);
+            var run1ReasoningDisclosure = BuildReasoningDisclosure("Run 1", run1Content.ReasoningContent, run1Score, groundTruth, source, scoringProfile, groundTruthSha256);
+            var run1ReasoningBehavior = ReasoningBehaviorAnalyzer.Analyze(
+                run1Content.ReasoningContent,
+                run1Content.OutputContent,
+                run1Tokens.Reasoning,
+                run1Tokens.Output,
+                run1Tokens.Total,
+                stageScore: run1Score.ScorePercent,
+                truePositiveCount: run1Score.FullTruePositives + run1Score.PartialTruePositives,
+                disclosure: run1ReasoningDisclosure);
+
+            result.Run1 = new BenchmarkRunArtifacts
+            {
+                RunName = "Run 1",
+                PromptVersion = assetIdentity.AnalysisPromptVersion,
+                RunKind = "blind_analysis",
+                StartedAt = run1StartedAt,
+                CompletedAt = DateTimeOffset.UtcNow,
+                Prompt = run1Prompt,
+                Response = run1Content.OutputContent,
+                ReasoningContent = run1Content.ReasoningContent,
+                RawResponse = run1Completion.RawResponse,
+                RawResponseChars = run1Completion.RawResponseChars > 0 ? run1Completion.RawResponseChars : run1Completion.RawResponse.Length,
+                RawResponseFile = "run1_raw_response.json",
+                ResponseFile = "run1_response.txt",
+                ReasoningFile = "run1_reasoning.txt",
+                OutputDirectory = result.OutputDirectory,
+                ResponseLoopDiagnostics = AnalyzeForDiagnostics(run1Content.OutputContent),
+                ReasoningLoopDiagnostics = AnalyzeForDiagnostics(run1Content.ReasoningContent),
+                RequestJson = run1Completion.RequestJson,
+                FinishReason = run1Completion.FinishReason,
+                PromptTokens = run1Completion.PromptTokens,
+                ResponseTokens = run1Tokens.Output,
+                ReasoningTokens = run1Tokens.Reasoning,
+                CompletionTokens = run1Tokens.Total,
+                Timings = run1Completion.Timings,
+                ReasoningBehavior = run1ReasoningBehavior,
+                LoopDetected = run1Completion.LoopDetected,
+                LoopDiagnosticsSummary = run1Completion.LoopDiagnosticsSummary,
+                SafetyCapReached = run1Completion.SafetyCapReached,
+                SafetyCapReason = run1Completion.SafetyCapReason,
+                ManuallyStopped = run1Completion.ManuallyStopped,
+                UsedResponseFormat = run1Completion.UsedResponseFormat,
+                RetriedWithoutResponseFormat = run1Completion.RetriedWithoutResponseFormat,
+                UsedThinkingControl = run1Completion.UsedThinkingControl,
+                RetriedWithoutThinkingControl = run1Completion.RetriedWithoutThinkingControl,
+                ServerCrashRetries = run1CrashRetries,
+                ServerCrashReasons = run1CrashReasons.Count > 0 ? run1CrashReasons : null,
+                Parse = run1Parse,
+                Score = run1Score,
+                ReasoningDisclosure = run1ReasoningDisclosure
+            };
+
+            // Redoing Run 1 invalidates any prior Run 2 / Run 3 built from the old Run 1 answer.
+            if (result.Run2 is not null || result.Run3 is not null)
+            {
+                result.Run2 = null;
+                result.Comparison = null;
+                result.Run3 = null;
+                result.BehavioralDiagnostics = null;
+                ReportWriter.DeleteStageFiles(result.OutputDirectory, "run2");
+                ReportWriter.DeleteStageFiles(result.OutputDirectory, "run3");
+                AddRunNote(result, progress, "Run 1 redone: previous downstream Run 2/Run 3 artifacts were cleared.");
+            }
+
+            result.ServerCrashRecovery = crashState.BuildSummary();
+            _reportWriter.WriteRunStage(result, result.Run1, "run1", rawAlreadyStreamed: run1Completion.RawResponsePath is not null);
+            onRunCompleted?.Invoke(result.Run1);
+        }
+        else if (stage is BenchmarkStage.Run2 or BenchmarkStage.Remaining)
+        {
+            if (result.Run1 is null || string.IsNullOrWhiteSpace(result.Run1.Response))
+            {
+                throw new InvalidOperationException("Cannot execute Run 2 because Run 1 has no final answer to self-validate.");
+            }
+
+            if (stage == BenchmarkStage.Run2 || result.Run2 is null)
+            {
+                await ExecuteRun2StageInternalAsync(
+                    result,
+                    options,
+                    source,
+                    groundTruth,
+                    groundTruthSha256,
+                    scoringProfile,
+                    assetIdentity,
+                    crashState,
+                    progress,
+                    onRunCompleted,
+                    streamProgress,
+                    cancellationToken,
+                    run2ManualAbortToken).ConfigureAwait(false);
+
+                // When redoing Run 2 on a run that already had Run 3, clear stale Run 3 so the
+                // truth audit never stays attached to a superseded Run 2 response.
+                if (stage == BenchmarkStage.Run2 && result.Run3 is not null)
+                {
+                    result.Run3 = null;
+                    result.BehavioralDiagnostics = null;
+                    ReportWriter.DeleteStageFiles(result.OutputDirectory, "run3");
+                    AddRunNote(result, progress, "Run 2 redone: previous Run 3 truth-audit artifact was cleared.");
+                }
+            }
+
+            if (stage == BenchmarkStage.Remaining && result.Run3 is null)
+            {
+                try
+                {
+                    await ExecuteRun3StageInternalAsync(
+                        result,
+                        options,
+                        source,
+                        groundTruth,
+                        groundTruthSha256,
+                        truthAuditPromptVersion,
+                        crashState,
+                        progress,
+                        onRunCompleted,
+                        streamProgress,
+                        cancellationToken,
+                        run3ManualAbortToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (IsRecoverableRunFailure(ex, cancellationToken))
+                {
+                    result.Run3 = null;
+                    result.ServerCrashRecovery = crashState.BuildSummary();
+                    AddRunNote(result, progress, $"Run 3 truth audit failed and was not scored: {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+        }
+
+        result.ServerCrashRecovery = crashState.BuildSummary();
+        result.CompletedAt = DateTimeOffset.UtcNow;
+        progress?.Invoke("Writing updated run artifacts and report...");
+        _reportWriter.Write(result);
+        TryArchive(result, options, progress, updateExisting: true);
+        progress?.Invoke($"Done. Report: {Path.Combine(result.OutputDirectory, "report.md")}");
+        return result;
+    }
+
+    private async Task<BenchmarkOptions> HydrateAutoTunerApiKeyAsync(BenchmarkOptions options, CancellationToken cancellationToken)
+    {
+        if (options.ProbeRuntime && LocalProcessInspector.IsLoopback(options.ServerUrl) && string.IsNullOrWhiteSpace(options.ServerApiKey))
+        {
+            var (discoveredStatus, _) = await TryDiscoverMatchingAutoTunerStatusAsync(options.ServerUrl, cancellationToken).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(discoveredStatus?.BackendApiKey))
+            {
+                return options.With(serverApiKey: discoveredStatus.BackendApiKey);
+            }
+        }
+
+        return options;
+    }
+
+    private static async Task<IServerCrashRecoveryHandler?> CaptureRecoveryHandlerAsync(
+        BenchmarkOptions options,
+        ServerRuntimeInfo? runtime,
+        Action<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        if (options.ServerCrashRecoveryHandler is not null || !options.ProbeRuntime || options.MaxServerCrashRetries <= 0)
+        {
+            return options.ServerCrashRecoveryHandler;
+        }
+
+        try
+        {
+            return await AutoSingleRunServerCrashRecoveryHandler.CaptureAsync(
+                options.ServerUrl,
+                options.ServerApiKey,
+                runtime,
+                options.ServerRestartTimeout,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            progress?.Invoke($"Server crash-recovery capture skipped ({ex.Message}).");
+            return null;
+        }
+    }
+
+    private static void RecordCompletionNotes(BenchmarkRunResult result, string stageName, ChatCompletionResult completion, Action<string>? progress)
+    {
+        if (completion.DiscardedEmptyAttempts > 0)
+        {
+            AddRunNote(result, progress, $"{stageName}: the server first returned only reasoning; the request was re-sampled {completion.DiscardedEmptyAttempts}x and the discarded attempt's tokens are included in the token count.");
+        }
+
+        if (completion.ManuallyStopped)
+        {
+            progress?.Invoke($"{stageName} manually stopped by user; parsing/scoring partial output and visible thinking...");
+        }
+
+        if (completion.LoopDetected)
+        {
+            progress?.Invoke($"{stageName} stopped early by loop guard: {completion.LoopDiagnosticsSummary}");
+        }
+
+        if (completion.SafetyCapReached)
+        {
+            AddRunNote(result, progress, $"{stageName} stopped by stream safety cap: {completion.SafetyCapReason}");
+        }
+    }
+
+    private async Task ExecuteRun2StageInternalAsync(
+        BenchmarkRunResult result,
+        BenchmarkOptions options,
+        SourceDocument source,
+        GroundTruthDocument groundTruth,
+        string groundTruthSha256,
+        ScoringProfile scoringProfile,
+        AssetIdentity assetIdentity,
+        CrashRecoveryState crashState,
+        Action<string>? progress,
+        Action<BenchmarkRunArtifacts>? onRunCompleted,
+        IProgress<ChatStreamDelta>? streamProgress,
+        CancellationToken cancellationToken,
+        CancellationToken run2ManualAbortToken)
+    {
+        progress?.Invoke("Building Run 2 self-validation prompt...");
+        var run2Prompt = _promptBuilder.BuildSelfValidationPrompt(source, options.SelfValidatePromptPath, options.SchemaPath, result.Run1.Response);
+        progress?.Invoke("Sending Run 2 self-validation to llama-server...");
+        var (run2Completion, run2StartedAt, run2CrashRetries, run2CrashReasons) = await ExecuteStageWithCrashRecoveryAsync(
+            stageName: "Run 2",
+            stagePrefix: "run2",
+            systemPrompt: BuildSystemPrompt("Run 2 self-validation"),
+            userPrompt: run2Prompt,
+            options: options,
+            result: result,
+            state: crashState,
+            progress: progress,
+            streamProgress: streamProgress,
+            cancellationToken: cancellationToken,
+            stageManualAbortToken: run2ManualAbortToken,
+            useStreamSink: !string.IsNullOrWhiteSpace(result.OutputDirectory)).ConfigureAwait(false);
+
+        RecordCompletionNotes(result, "Run 2", run2Completion, progress);
+
+        progress?.Invoke("Parsing and scoring Run 2...");
+        var run2Content = SplitThinkingContent(run2Completion.AssistantContent, run2Completion.ReasoningContent);
+        var run2Tokens = await CountCompletionTokensAsync(crashState.Client, crashState.ServerUrl, crashState.Model, run2Content, run2Completion, cancellationToken).ConfigureAwait(false);
+        var run2Parse = _responseParser.Parse(run2Content.OutputContent);
+        var run2Score = _scoringEngine.Score(
+            "Run 2",
+            run2Parse.Findings,
+            groundTruth,
+            source,
+            profile: scoringProfile,
+            context: new ScoreComputationContext
+            {
+                GroundTruthSha256 = groundTruthSha256,
+                SourceSha256 = source.Sha256,
+                PromptVersion = assetIdentity.SelfValidatePromptVersion
+            });
+        run2Score = ApplyAdjudicationIfConfigured(run2Score, options);
+        var run2ReasoningDisclosure = BuildReasoningDisclosure("Run 2", run2Content.ReasoningContent, run2Score, groundTruth, source, scoringProfile, groundTruthSha256);
+        var run2ReasoningBehavior = ReasoningBehaviorAnalyzer.Analyze(
+            run2Content.ReasoningContent,
+            run2Content.OutputContent,
+            run2Tokens.Reasoning,
+            run2Tokens.Output,
+            run2Tokens.Total,
+            stageScore: run2Score.ScorePercent,
+            truePositiveCount: run2Score.FullTruePositives + run2Score.PartialTruePositives,
+            disclosure: run2ReasoningDisclosure);
+
+        result.Run2 = new BenchmarkRunArtifacts
+        {
+            RunName = "Run 2",
+            PromptVersion = assetIdentity.SelfValidatePromptVersion,
+            RunKind = "self_validation",
+            StartedAt = run2StartedAt,
+            CompletedAt = DateTimeOffset.UtcNow,
+            Prompt = run2Prompt,
+            Response = run2Content.OutputContent,
+            ReasoningContent = run2Content.ReasoningContent,
+            RawResponse = run2Completion.RawResponse,
+            RawResponseChars = run2Completion.RawResponseChars > 0 ? run2Completion.RawResponseChars : run2Completion.RawResponse.Length,
+            RawResponseFile = "run2_raw_response.json",
+            ResponseFile = "run2_response.txt",
+            ReasoningFile = "run2_reasoning.txt",
+            OutputDirectory = result.OutputDirectory,
+            ResponseLoopDiagnostics = AnalyzeForDiagnostics(run2Content.OutputContent),
+            ReasoningLoopDiagnostics = AnalyzeForDiagnostics(run2Content.ReasoningContent),
+            RequestJson = run2Completion.RequestJson,
+            FinishReason = run2Completion.FinishReason,
+            PromptTokens = run2Completion.PromptTokens,
+            ResponseTokens = run2Tokens.Output,
+            ReasoningTokens = run2Tokens.Reasoning,
+            CompletionTokens = run2Tokens.Total,
+            Timings = run2Completion.Timings,
+            ReasoningBehavior = run2ReasoningBehavior,
+            LoopDetected = run2Completion.LoopDetected,
+            LoopDiagnosticsSummary = run2Completion.LoopDiagnosticsSummary,
+            SafetyCapReached = run2Completion.SafetyCapReached,
+            SafetyCapReason = run2Completion.SafetyCapReason,
+            ManuallyStopped = run2Completion.ManuallyStopped,
+            UsedResponseFormat = run2Completion.UsedResponseFormat,
+            RetriedWithoutResponseFormat = run2Completion.RetriedWithoutResponseFormat,
+            UsedThinkingControl = run2Completion.UsedThinkingControl,
+            RetriedWithoutThinkingControl = run2Completion.RetriedWithoutThinkingControl,
+            ServerCrashRetries = run2CrashRetries,
+            ServerCrashReasons = run2CrashReasons.Count > 0 ? run2CrashReasons : null,
+            Parse = run2Parse,
+            Score = run2Score,
+            ReasoningDisclosure = run2ReasoningDisclosure
+        };
+
+        result.Comparison = _scoringEngine.Compare(result.Run1.Score, run2Score);
+        result.Comparison.ParseQualityDelta = BehavioralDiagnosticsCalculator.ParseTransition(result.Run1.Parse.ParseMode, run2Parse.ParseMode).Delta;
+        result.ServerCrashRecovery = crashState.BuildSummary();
+        _reportWriter.WriteRunStage(result, result.Run2, "run2", rawAlreadyStreamed: run2Completion.RawResponsePath is not null);
+        onRunCompleted?.Invoke(result.Run2);
+    }
+
+    private async Task ExecuteRun3StageInternalAsync(
+        BenchmarkRunResult result,
+        BenchmarkOptions options,
+        SourceDocument source,
+        GroundTruthDocument groundTruth,
+        string groundTruthSha256,
+        string truthAuditPromptVersion,
+        CrashRecoveryState crashState,
+        Action<string>? progress,
+        Action<BenchmarkRunArtifacts>? onRunCompleted,
+        IProgress<ChatStreamDelta>? streamProgress,
+        CancellationToken cancellationToken,
+        CancellationToken stageManualAbortToken)
+    {
         var auditTarget = SelectTruthAuditTarget(result, options.TruthAuditSource);
         progress?.Invoke($"Building Run 3 truth-audit prompt for {auditTarget.Artifacts.RunName}...");
         var run3Prompt = _promptBuilder.BuildTruthAuditPrompt(
@@ -659,8 +1118,10 @@ public sealed class BenchmarkRunner
             progress: progress,
             streamProgress: streamProgress,
             cancellationToken: cancellationToken,
-            stageManualAbortToken: default,
+            stageManualAbortToken: stageManualAbortToken,
             useStreamSink: !string.IsNullOrWhiteSpace(result.OutputDirectory)).ConfigureAwait(false);
+
+        RecordCompletionNotes(result, "Run 3", run3Completion, progress);
 
         progress?.Invoke("Parsing and scoring Run 3 truth audit...");
         var run3Content = SplitThinkingContent(run3Completion.AssistantContent, run3Completion.ReasoningContent);
@@ -741,12 +1202,8 @@ public sealed class BenchmarkRunner
 
         result.BehavioralDiagnostics = TryCalculateDiagnostics(result, truthAuditResponse, auditTarget.Artifacts, progress);
         result.ServerCrashRecovery = crashState.BuildSummary();
-        result.CompletedAt = DateTimeOffset.UtcNow;
+        _reportWriter.WriteRunStage(result, result.Run3, "run3", rawAlreadyStreamed: run3Completion.RawResponsePath is not null);
         onRunCompleted?.Invoke(result.Run3);
-        progress?.Invoke("Writing updated truth-audit artifacts and report...");
-        _reportWriter.Write(result);
-        TryArchive(result, options, progress);
-        return result;
     }
 
     private sealed class CrashRecoveryState : IDisposable
@@ -1619,7 +2076,7 @@ public sealed class BenchmarkRunner
         };
     }
 
-    private static void TryArchive(BenchmarkRunResult result, BenchmarkOptions options, Action<string>? progress)
+    private void TryArchive(BenchmarkRunResult result, BenchmarkOptions options, Action<string>? progress, bool updateExisting = false)
     {
         if (string.IsNullOrWhiteSpace(options.ArchiveDirectory))
         {
@@ -1629,21 +2086,45 @@ public sealed class BenchmarkRunner
         try
         {
             var store = new ArchiveStore(options.ArchiveDirectory);
-            result.ArchivedRecordPath = store.Save(result, options.QuantOverride);
-            progress?.Invoke($"Archived scorecard: {result.ArchivedRecordPath}");
+            string? previousRelativePath = null;
+            bool updatedExisting = false;
+            if (updateExisting)
+            {
+                var (savedPath, prevRel, updated) = store.SaveOrUpdate(result, options.QuantOverride, result.ArchivedRecordPath);
+                result.ArchivedRecordPath = savedPath;
+                previousRelativePath = prevRel;
+                updatedExisting = updated;
+            }
+            else
+            {
+                result.ArchivedRecordPath = store.Save(result, options.QuantOverride);
+            }
+
+            _reportWriter.WriteRunJson(result);
+            progress?.Invoke(updatedExisting
+                ? $"Updated archived scorecard: {result.ArchivedRecordPath}"
+                : $"Archived scorecard: {result.ArchivedRecordPath}");
 
             if (!string.IsNullOrWhiteSpace(options.ArchiveMirrorDirectory)
                 && !BenchmarkPathResolver.SamePath(options.ArchiveDirectory, options.ArchiveMirrorDirectory))
             {
                 try
                 {
-                    var mirror = ArchivePoolImporter.ImportScorecard(
-                        result.ArchivedRecordPath,
-                        options.ArchiveDirectory,
-                        options.ArchiveMirrorDirectory);
+                    var mirror = updatedExisting
+                        ? ArchivePoolImporter.SyncScorecard(
+                            result.ArchivedRecordPath,
+                            options.ArchiveDirectory,
+                            options.ArchiveMirrorDirectory,
+                            previousRelativePath)
+                        : ArchivePoolImporter.ImportScorecard(
+                            result.ArchivedRecordPath,
+                            options.ArchiveDirectory,
+                            options.ArchiveMirrorDirectory);
                     if (mirror.Imported > 0)
                     {
-                        progress?.Invoke($"Mirrored scorecard into repository archive: {options.ArchiveMirrorDirectory}");
+                        progress?.Invoke(updatedExisting
+                            ? $"Updated mirrored scorecard in repository archive: {options.ArchiveMirrorDirectory}"
+                            : $"Mirrored scorecard into repository archive: {options.ArchiveMirrorDirectory}");
                     }
                     else if (mirror.Failed > 0)
                     {

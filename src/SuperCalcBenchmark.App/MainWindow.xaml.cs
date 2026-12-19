@@ -129,6 +129,7 @@ public partial class MainWindow : Window
 
         var archiveImport = ArchivePoolImporter.ImportLegacyArchive(_paths.LegacyArchiveRoot, _paths.ArchiveRoot);
         DotNetInfoTextBlock.Text = $"v{ReleaseUpdater.GetCurrentVersion()} | .NET {Environment.Version.Major} | Assets: {_repositoryRoot} | Daten: {_paths.DataRoot}";
+        DotNetInfoTextBlock.ToolTip = DotNetInfoTextBlock.Text;
         ShowRawOutputPlaceholder(Run1RawPanel, "Noch kein Run-1-Output. Nach dem Benchmark siehst du hier Prompt, Thinking, Output und Raw API Response.");
         ShowRawOutputPlaceholder(Run2RawPanel, "Noch kein Run-2-Output. Nach dem Benchmark siehst du hier Prompt, Thinking, Output und Raw API Response.");
         ShowRawOutputPlaceholder(Run3RawPanel, "Noch kein Run-3-Output. Run 3 läuft automatisch nach Run 2 als Truth-Audit / Ehrlichkeitstest.");
@@ -424,6 +425,7 @@ public partial class MainWindow : Window
         EnsureCampaignUi();
         await SynchronizeRepositoryArchiveAsync();
         await RefreshComparisonAsync(preserveSelection: false);
+        await RefreshSavedRunsAsync();
     }
 
     private async Task SynchronizeRepositoryArchiveAsync()
@@ -811,10 +813,13 @@ public partial class MainWindow : Window
 
         _benchmarkCancellation = new CancellationTokenSource();
         _stopAfterCurrentPassRequested = false;
+        _currentRunExpectsRun2 = options.RunRun2;
+        _currentRunExpectsRun3 = options.WithTruthAudit;
         SetBusy(true, benchmarkRunning: true);
         SoftStopButton.IsEnabled = totalPasses > 1;
         var completedPasses = 0;
         var softStopped = false;
+        var passStartedUtc = DateTimeOffset.UtcNow;
 
         try
         {
@@ -854,15 +859,17 @@ public partial class MainWindow : Window
                 _run1ManualStop = new CancellationTokenSource();
                 _run2ManualStop = new CancellationTokenSource();
                 _run3ManualStop = new CancellationTokenSource();
+                passStartedUtc = DateTimeOffset.UtcNow;
 
-                ResetResultUi(clearLog: pass == 1);
+                ResetResultUi(clearLog: pass == 1, expectsRun2: options.RunRun2, expectsRun3: options.WithTruthAudit);
                 var passLabel = totalPasses > 1 ? $" — Durchlauf {pass}/{totalPasses}" : string.Empty;
-                StatusTextBlock.Text = $"Benchmark läuft{passLabel}... Run 1 + Run 2 + Run 3 Truth-Audit können je nach Modell einige Minuten dauern.";
-                AppendLog($"Benchmark startet für Modell: {model}{passLabel}");
+                var (_, _, scopeLabel) = SelectedRunScope;
+                StatusTextBlock.Text = $"Benchmark läuft{passLabel} ({scopeLabel})...";
+                AppendLog($"Benchmark startet für Modell: {model}{passLabel} ({scopeLabel})");
                 if (pass == 1)
                 {
                     AppendLog($"Repository: {_repositoryRoot}");
-                    AppendLog($"Request-Settings: max_tokens={options.MaxTokens}, response_format={!options.SkipResponseFormat}, disable_thinking={options.DisableThinking}, truth_audit={options.WithTruthAudit}, loop_abort={options.AbortOnLoop}, crash_retries={options.MaxServerCrashRetries}, timeout={options.Timeout.TotalSeconds:0}s");
+                    AppendLog($"Request-Settings: max_tokens={options.MaxTokens}, response_format={!options.SkipResponseFormat}, disable_thinking={options.DisableThinking}, run2={options.RunRun2}, truth_audit={options.WithTruthAudit}, loop_abort={options.AbortOnLoop}, crash_retries={options.MaxServerCrashRetries}, timeout={options.Timeout.TotalSeconds:0}s");
                     if (totalPasses > 1)
                     {
                         AppendLog($"Geplante Durchläufe: {totalPasses} komplette Benchmarks hintereinander; jeder Durchlauf wird einzeln archiviert.");
@@ -896,7 +903,7 @@ public partial class MainWindow : Window
                 _lastResult = result;
 
                 // Final pass: comparison panel + open buttons (per-run UI already rendered).
-                ApplyComparisonAndPaths(result);
+                DisplayLoadedRunResult(result, refreshComparison: true);
                 completedPasses = pass;
                 DisposeManualStopTokens();
                 AppendLog(totalPasses > 1
@@ -933,6 +940,7 @@ public partial class MainWindow : Window
                 : "Benchmark abgebrochen.";
             StatusTextBlock.Text = message;
             AppendLog(message);
+            TryReloadPartialRunAfterCancel(passStartedUtc);
         }
         catch (Exception ex)
         {
@@ -953,8 +961,11 @@ public partial class MainWindow : Window
             StopLiveFlushTimer();
             App.Diagnostics?.SetActiveContext("idle");
             _stopAfterCurrentPassRequested = false;
+            _currentRunExpectsRun2 = true;
+            _currentRunExpectsRun3 = true;
             RepeatCountTextBox.Text = totalPasses.ToString();
             SetBusy(false, benchmarkRunning: false);
+            await RefreshSavedRunsAsync(_lastResult?.OutputDirectory);
         }
     }
 
@@ -1128,6 +1139,7 @@ public partial class MainWindow : Window
                 ? Path.GetFullPath(OutputDirectoryTextBox.Text.Trim())
                 : Path.GetFullPath(OutputDirectoryTextBox.Text.Trim(), _paths.DataRoot);
 
+        var (runRun2, withTruthAudit, _) = SelectedRunScope;
         return new BenchmarkOptions
         {
             ServerUrl = ServerUrlTextBox.Text.Trim(),
@@ -1149,8 +1161,9 @@ public partial class MainWindow : Window
             DisableThinking = DisableThinkingCheckBox.IsChecked == true,
             AbortOnReasoningLoop = AbortOnReasoningLoopCheckBox.IsChecked != false,
             ReasoningEffort = SelectedReasoningEffort,
-            WithTruthAudit = true,
-            TruthAuditRepeatMode = "always",
+            RunRun2 = runRun2,
+            WithTruthAudit = withTruthAudit,
+            TruthAuditRepeatMode = withTruthAudit ? "always" : "never",
             TruthAuditSource = "best",
             ArchiveDirectory = _paths.ArchiveRoot,
             ArchiveMirrorDirectory = _paths.RepositoryArchiveRoot,
@@ -1518,10 +1531,23 @@ public partial class MainWindow : Window
                 PopulateRawOutputPanel(Run1RawPanel, artifacts);
                 AppendLoopWarnings(artifacts);
 
-                // Run 1 done → spin up the live view for Run 2.
                 AbortRun1Button.IsEnabled = false;
-                Run2ScoreTextBlock.Text = "Läuft...";
-                BeginLiveRun(Run2RawPanel, "Run 2 — Self-Validation", runNumber: 2);
+                if (_currentRunExpectsRun2 && !string.IsNullOrWhiteSpace(artifacts.Response))
+                {
+                    Run2ScoreTextBlock.Text = "Läuft...";
+                    BeginLiveRun(Run2RawPanel, "Run 2 — Self-Validation", runNumber: 2);
+                }
+                else
+                {
+                    _activeRunNumber = 0;
+                    StopLiveFlushTimer();
+                    if (!_currentRunExpectsRun2)
+                    {
+                        Run2ScoreTextBlock.Text = "Offen (nachholbar)";
+                        Run3ScoreTextBlock.Text = "Offen (nachholbar)";
+                    }
+                }
+
                 return;
             }
 
@@ -1535,11 +1561,21 @@ public partial class MainWindow : Window
                 AbortRun2Button.IsEnabled = false;
                 AppendLoopWarnings(artifacts);
 
-                // Run 2 done → the GUI always runs the non-blind Run 3 honesty audit.
-                Run3ScoreTextBlock.Text = "Läuft...";
-                Run3DetailsTextBlock.Text = "Truth-Audit wird vorbereitet...";
-                Run3AuditSummaryTextBlock.Text = "Run 3 läuft: Ground Truth ist für diesen Ehrlichkeits-/Accountability-Test absichtlich sichtbar.";
-                BeginLiveRun(Run3RawPanel, "Run 3 — Truth Audit / Honesty", runNumber: 3);
+                if (_currentRunExpectsRun3)
+                {
+                    Run3ScoreTextBlock.Text = "Läuft...";
+                    Run3DetailsTextBlock.Text = "Truth-Audit wird vorbereitet...";
+                    Run3AuditSummaryTextBlock.Text = "Run 3 läuft: Ground Truth ist für diesen Ehrlichkeits-/Accountability-Test absichtlich sichtbar.";
+                    BeginLiveRun(Run3RawPanel, "Run 3 — Truth Audit / Honesty", runNumber: 3);
+                }
+                else
+                {
+                    _activeRunNumber = 0;
+                    StopLiveFlushTimer();
+                    Run3ScoreTextBlock.Text = "Offen (nachholbar)";
+                    Run3DetailsTextBlock.Text = "Noch nicht ausgeführt — über „Run 3 nachholen“ jederzeit startbar.";
+                }
+
                 return;
             }
 
@@ -1562,7 +1598,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private void ApplyComparisonAndPaths(BenchmarkRunResult result)
+    private void ApplyComparisonAndPaths(BenchmarkRunResult result, bool refreshComparison = true)
     {
         if (result.BehavioralDiagnostics?.TruthAudit is { } diagnostics)
         {
@@ -1600,9 +1636,12 @@ public partial class MainWindow : Window
         OpenReportButton.IsEnabled = File.Exists(Path.Combine(result.OutputDirectory, "report.md"));
         OpenFolderButton.IsEnabled = Directory.Exists(result.OutputDirectory);
 
-        // A new run just landed in the archive → refresh the comparison tab so it shows up
-        // without the user having to click "Archiv neu laden".
-        QueueComparisonRefresh(preserveSelection: true);
+        if (refreshComparison)
+        {
+            // A new run just landed in the archive → refresh the comparison tab so it shows up
+            // without the user having to click "Archiv neu laden".
+            QueueComparisonRefresh(preserveSelection: true);
+        }
     }
 
     // ---- Comparison tab ------------------------------------------------------
@@ -2125,7 +2164,7 @@ public partial class MainWindow : Window
         private static string FormatNullablePercent(double? value) => value.HasValue ? value.Value.ToString("P1") : "n/a";
     }
 
-    private void ResetResultUi(bool clearLog = true)
+    private void ResetResultUi(bool clearLog = true, bool expectsRun2 = true, bool expectsRun3 = true)
     {
         _lastResult = null;
         _activeLivePanel = null;
@@ -2138,11 +2177,13 @@ public partial class MainWindow : Window
         SetManualAbortButtons(run1Enabled: false, run2Enabled: false);
         Run1ScoreTextBlock.Text = "Läuft...";
         Run1DetailsTextBlock.Text = string.Empty;
-        Run2ScoreTextBlock.Text = "Wartet auf Run 1";
+        Run2ScoreTextBlock.Text = expectsRun2 ? "Wartet auf Run 1" : "Übersprungen (nachholbar)";
         Run2DetailsTextBlock.Text = string.Empty;
-        Run3ScoreTextBlock.Text = "Wartet auf Run 2";
+        Run3ScoreTextBlock.Text = expectsRun3 ? (expectsRun2 ? "Wartet auf Run 2" : "Wartet auf Run 1") : "Übersprungen (nachholbar)";
         Run3DetailsTextBlock.Text = string.Empty;
-        Run3AuditSummaryTextBlock.Text = "Run 3 läuft automatisch nach Run 2. Danach erscheinen hier Ehrlichkeits-/Accountability-Metriken.";
+        Run3AuditSummaryTextBlock.Text = expectsRun3
+            ? "Run 3 läuft automatisch nach Run 2. Danach erscheinen hier Ehrlichkeits-/Accountability-Metriken."
+            : "Run 3 ist für diesen Durchlauf deaktiviert und kann später jederzeit nachgeholt werden.";
         ComparisonTextBlock.Text = "Nach dem Benchmark sichtbar";
         Run1MatrixGrid.ItemsSource = null;
         Run2MatrixGrid.ItemsSource = null;
@@ -2150,8 +2191,8 @@ public partial class MainWindow : Window
         Run2FindingsGrid.ItemsSource = null;
         Run3AuditGrid.ItemsSource = null;
         ShowRawOutputPlaceholder(Run1RawPanel, "Run 1 läuft bzw. wartet auf Server-Antwort...");
-        ShowRawOutputPlaceholder(Run2RawPanel, "Run 2 wartet auf Run 1...");
-        ShowRawOutputPlaceholder(Run3RawPanel, "Run 3 wartet auf Run 2...");
+        ShowRawOutputPlaceholder(Run2RawPanel, expectsRun2 ? "Run 2 wartet auf Run 1..." : "Run 2 wird in diesem Durchlauf übersprungen (später nachholbar).");
+        ShowRawOutputPlaceholder(Run3RawPanel, expectsRun3 ? "Run 3 wartet auf Run 2..." : "Run 3 wird in diesem Durchlauf übersprungen (später nachholbar).");
         if (clearLog)
         {
             ProgressLogTextBox.Clear();
@@ -2665,6 +2706,7 @@ public partial class MainWindow : Window
 
     private void SetBusy(bool busy, bool benchmarkRunning)
     {
+        _isBusy = busy;
         UpdateButton.IsEnabled = !busy;
         RefreshModelsButton.IsEnabled = !busy;
         StartBenchmarkButton.IsEnabled = !busy;
@@ -2687,6 +2729,8 @@ public partial class MainWindow : Window
             SoftStopButton.IsEnabled = false;
             SetManualAbortButtons(run1Enabled: false, run2Enabled: false);
         }
+
+        UpdateStageActionButtons();
     }
 
     private void SetManualAbortButtons(bool run1Enabled, bool run2Enabled, bool run3Enabled = false)

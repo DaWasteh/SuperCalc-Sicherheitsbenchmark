@@ -78,6 +78,154 @@ public sealed class ArchiveStore
         return WriteNewFileAtomically(path, JsonSerializer.Serialize(record, WriteOptions));
     }
 
+    /// <summary>
+    /// Saves a run scorecard, updating an existing scorecard in-place when resuming or redoing
+    /// stages of an already-archived run so duplicate scorecards are never created.
+    /// </summary>
+    public (string SavedPath, string? PreviousRelativePath, bool UpdatedExisting) SaveOrUpdate(
+        BenchmarkRunResult result,
+        string? quantOverride = null,
+        string? previousArchivePath = null)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+
+        var existingPath = FindExistingRecordPath(result, previousArchivePath);
+        if (string.IsNullOrWhiteSpace(existingPath))
+        {
+            return (Save(result, quantOverride), null, false);
+        }
+
+        var existingRecord = TryLoad(existingPath);
+        var record = BuildRecord(result, quantOverride);
+        if (existingRecord is not null && !string.IsNullOrWhiteSpace(existingRecord.RecordId))
+        {
+            record.RecordId = existingRecord.RecordId;
+        }
+
+        var targetDirectory = Path.Combine(_archiveRoot, TextUtil.SafeFileNamePart(record.BenchmarkId), record.GroupKey);
+        Directory.CreateDirectory(targetDirectory);
+
+        var existingFull = Path.GetFullPath(existingPath);
+        var existingDirectory = Path.GetDirectoryName(existingFull)!;
+        var previousRelative = Path.GetRelativePath(Path.GetFullPath(_archiveRoot), existingFull);
+
+        string targetPath;
+        if (BenchmarkPathResolver.SamePath(existingDirectory, targetDirectory))
+        {
+            targetPath = existingFull;
+            WriteReplaceAtomically(targetPath, JsonSerializer.Serialize(record, WriteOptions));
+        }
+        else
+        {
+            var stamp = result.StartedAt.ToLocalTime().ToString("yyyyMMdd-HHmmss");
+            var preferred = Path.Combine(targetDirectory, $"{stamp}_{TextUtil.SafeFileNamePart(record.ModelFamily)}.json");
+            targetPath = WriteNewFileAtomically(preferred, JsonSerializer.Serialize(record, WriteOptions));
+            try
+            {
+                if (File.Exists(existingFull) && !BenchmarkPathResolver.SamePath(existingFull, targetPath))
+                {
+                    File.Delete(existingFull);
+                    TryDeleteEmptyDirectory(existingDirectory);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Best-effort cleanup of replaced location.
+            }
+        }
+
+        return (targetPath, previousRelative, true);
+    }
+
+    private string? FindExistingRecordPath(BenchmarkRunResult result, string? previousArchivePath)
+    {
+        var fullRoot = Path.GetFullPath(_archiveRoot);
+        if (!string.IsNullOrWhiteSpace(previousArchivePath))
+        {
+            var candidate = Path.GetFullPath(previousArchivePath);
+            if (IsInsideArchiveRoot(fullRoot, candidate) && File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(result.OutputDirectory))
+        {
+            return null;
+        }
+
+        var fullRunDir = Path.GetFullPath(result.OutputDirectory);
+        BenchmarkPathResolver.TryCreateDataLocator(fullRunDir, BenchmarkPathResolver.ResolveDataRoot(), out var locator);
+        var benchmarkDir = Path.Combine(fullRoot, TextUtil.SafeFileNamePart(string.IsNullOrWhiteSpace(result.BenchmarkId) ? "unknown-benchmark" : result.BenchmarkId));
+        if (!Directory.Exists(benchmarkDir))
+        {
+            return null;
+        }
+
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(benchmarkDir, "*.json", SearchOption.AllDirectories))
+            {
+                var record = TryLoad(file);
+                if (record is null)
+                {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(record.RunDirectory)
+                    && BenchmarkPathResolver.SamePath(record.RunDirectory, fullRunDir))
+                {
+                    return file;
+                }
+
+                if (!string.IsNullOrWhiteSpace(locator)
+                    && !string.IsNullOrWhiteSpace(record.RunLocator)
+                    && string.Equals(record.RunLocator, locator, StringComparison.OrdinalIgnoreCase))
+                {
+                    return file;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Fall back to saving a new scorecard if scanning is blocked.
+        }
+
+        return null;
+    }
+
+    private static bool IsInsideArchiveRoot(string archiveRoot, string candidate)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var trimmedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(archiveRoot));
+        return candidate.StartsWith(trimmedRoot + Path.DirectorySeparatorChar, comparison);
+    }
+
+    private static void WriteReplaceAtomically(string targetPath, string content)
+    {
+        var directory = Path.GetDirectoryName(targetPath)!;
+        var temporaryPath = Path.Combine(directory, $".{Path.GetFileName(targetPath)}.tmp-{Guid.NewGuid():N}");
+        File.WriteAllText(temporaryPath, content, Encoding.UTF8);
+        try
+        {
+            File.Move(temporaryPath, targetPath, overwrite: true);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(temporaryPath))
+                {
+                    File.Delete(temporaryPath);
+                }
+            }
+            catch
+            {
+                // Best-effort temp cleanup.
+            }
+        }
+    }
+
     public static ArchiveRecord BuildRecord(BenchmarkRunResult result, string? quantOverride = null)
     {
         var identity = ModelIdentity.Parse(result.Model, quantOverride, result.DetectedQuant, result.Runtime?.ModelPath);
