@@ -210,9 +210,11 @@ jobs:
 
   # ---------------------------------------------------------------------------
   # 6. Cross-platform compatibility.
-  #    macOS does NOT ship GNU `timeout` — install coreutils for `gtimeout`,
-  #    and use clang++ explicitly (Apple's `g++` is a thin symlink that has
-  #    historically caused exit-127 failures).
+  #    Pin macos-15-intel to avoid GitHub Actions' macOS arm64 (macos-latest /
+  #    macos-26) capacity starvation and 15-minute queue cancellations.
+  #    macOS does NOT ship GNU `timeout` — use preinstalled Python 3's
+  #    subprocess timeout instead of `brew install coreutils`, and invoke
+  #    clang++ explicitly (Apple's `g++` is a thin symlink).
   # ---------------------------------------------------------------------------
   cross-platform:
     name: Cross-platform (${{ matrix.os }})
@@ -220,17 +222,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-15-intel]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Install dependencies (macOS)
+      - name: Verify toolchain (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install coreutils
           clang++ --version
+          python3 --version
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
@@ -253,10 +255,10 @@ jobs:
         run: |
           printf "2+3\nquit\n" | timeout 10s ./supercalc
 
-      - name: Quick functionality test (macOS, gtimeout)
+      - name: Quick functionality test (macOS)
         if: runner.os == 'macOS'
         run: |
-          printf "2+3\nquit\n" | gtimeout 10s ./supercalc
+          python3 -c 'import subprocess, sys; r = subprocess.run(["./supercalc"], input="2+3\nquit\n", text=True, capture_output=True, timeout=10); sys.stdout.write(r.stdout); sys.stderr.write(r.stderr); sys.exit(0 if r.returncode == 0 and "Result: 5" in r.stdout else 1)'
 
       - name: Confirm
         run: echo "✓ Cross-platform build successful on ${{ runner.os }}"
